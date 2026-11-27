@@ -1,4 +1,5 @@
 import { reactive, watch } from 'vue'
+import { reportStorageFailure } from '@/lib/storage'
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 export type NavLayout = 'top' | 'side'
@@ -136,7 +137,8 @@ watch(settingsState, () => {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(settingsState))
   } catch {
-    /* 忽略隐私模式下的写入失败 */
+    // 隐私模式或配额写满：设置继续在内存生效，但要提示用户重启后会丢失
+    reportStorageFailure()
   }
   applyTheme()
 }, { deep: true })

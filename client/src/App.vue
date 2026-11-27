@@ -9,6 +9,7 @@ import ToastStack from '@/components/ToastStack.vue'
 import type { CommandItem } from '@/components/menu'
 import { confirmDialog } from '@/composables/useConfirm'
 import { shortcut } from '@/lib/platform'
+import { setStorageFailureHandler } from '@/lib/storage'
 import { useToast } from '@/composables/useToast'
 import ConnectionDialog from '@/features/mysql/ConnectionDialog.vue'
 import EditorPane from '@/features/mysql/EditorPane.vue'
@@ -27,6 +28,8 @@ const AiPanel = defineAsyncComponent(() => import('@/features/mysql/AiPanel.vue'
 
 const workspace = useWorkspace()
 const { push } = useToast()
+// 隐私模式或配额写满时 setItem 会抛错：统一提示一次，避免配置静默丢失
+setStorageFailureHandler(() => push('本地存储写入失败，部分配置重启后可能丢失', 'warning'))
 const settings = useSettings()
 settings.apply()
 

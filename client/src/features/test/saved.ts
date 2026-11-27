@@ -12,6 +12,7 @@ import {
   activeId, applyConfig, configOf, createDraft, drafts, signatureOf, suggestName,
   type RequestDraft,
 } from './requests'
+import { reportStorageFailure } from '@/lib/storage'
 
 const LEGACY_KEY = 'dataforge.apiRequests.v1'
 const MAX_ITEMS = 300
@@ -289,7 +290,8 @@ function persistNow() {
   try {
     localStorage.setItem(LEGACY_KEY, JSON.stringify(data))
   } catch {
-    /* 存储配额不足时保留内存数据，不阻断用户操作 */
+    // 配额不足时保留内存数据，不阻断操作，但提示接口列表没有落盘
+    reportStorageFailure()
   }
 }
 

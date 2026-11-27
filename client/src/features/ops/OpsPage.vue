@@ -9,6 +9,7 @@ import ContextMenu from '@/components/ContextMenu.vue'
 import type { ContextItem } from '@/components/menu'
 import { confirmDialog } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
+import { reportStorageFailure } from '@/lib/storage'
 import {
   desktopOps, hasDesktopOps, hasDesktopTerminal, type OpsAuthType, type OpsHostKeyInfo,
 } from './bridge'
@@ -419,7 +420,8 @@ function persist() {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(connections.value))
   } catch {
-    /* 忽略存储失败 */
+    // SSH 连接配置没落盘时提示一次，避免重启后以为配置丢失
+    reportStorageFailure()
   }
 }
 

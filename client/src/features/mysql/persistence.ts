@@ -3,7 +3,7 @@
  * 只负责读写 localStorage 与数据清洗，不持有响应式状态；
  * 桌面端连接配置仍由 db.ts 写入用户数据目录，localStorage 仅作迁移与降级。
  */
-// 带扩展名导入：渲染层单测用 Node 原生 TS 直接跑该模块，Node ESM 不做扩展名补全
+import { reportStorageFailure } from '../../lib/storage.ts'
 import { starterSql } from './sql.ts'
 import type {
   ConnectionProfile,
@@ -92,7 +92,7 @@ export function writeConnectionsFallback(list: ConnectionProfile[]) {
   try {
     localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(list))
   } catch {
-    /* 忽略存储失败 */
+    reportStorageFailure()
   }
 }
 
@@ -125,7 +125,7 @@ export function writeStoredHistory(list: RunRecord[]) {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_HISTORY)))
   } catch {
-    /* 忽略存储失败 */
+    reportStorageFailure()
   }
 }
 
@@ -180,7 +180,7 @@ export function scheduleStoredQueryTabs(list: StoredQueryTab[]) {
       }))
       localStorage.setItem(TABS_KEY, JSON.stringify(payload))
     } catch {
-      /* 忽略存储失败 */
+      reportStorageFailure()
     }
   }, 400)
 }
@@ -198,7 +198,7 @@ export function persistTableViewState(tab: TableTab) {
       columnWidths: tab.columnWidths,
     }))
   } catch {
-    /* 存储失败（隐私模式/写满）不影响功能 */
+    reportStorageFailure()
   }
 }
 

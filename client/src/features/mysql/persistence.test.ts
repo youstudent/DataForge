@@ -13,6 +13,7 @@ import {
   sanitizeConnections,
   writeStoredHistory,
 } from './persistence.ts'
+import { setStorageFailureHandler } from '../../lib/storage.ts'
 import type { ConnectionProfile, RunRecord, TableTab } from './workspace.ts'
 import { starterSql } from './sql.ts'
 
@@ -133,4 +134,23 @@ test('表视图：写入后可按同一 连接+库+表 键读回', () => {
   assert.deepEqual(restored.filters, tab.filters)
   assert.deepEqual(restored.orderBy, tab.orderBy)
   assert.deepEqual(restored.columnWidths, tab.columnWidths)
+})
+
+// 放在最后：写入失败提示在模块内只触发一次
+test('存储写入失败：通知一次，同会话后续失败不重复提示', () => {
+  let calls = 0
+  setStorageFailureHandler(() => { calls += 1 })
+  const target = globalThis.localStorage
+  const original = target.setItem
+  target.setItem = () => { throw new Error('QuotaExceededError') }
+  try {
+    writeStoredHistory([{
+      id: 'run-1', at: '', timestamp: 0, elapsed: '1ms', rows: 0,
+      sql: 'SELECT 1', ok: true, connection: '', database: '',
+    }])
+    persistTableViewState(tableTab())
+  } finally {
+    target.setItem = original
+  }
+  assert.equal(calls, 1)
 })

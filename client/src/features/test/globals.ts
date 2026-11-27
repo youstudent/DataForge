@@ -9,6 +9,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { blankRow, type KeyValueRow, type RequestDraft } from './requests'
+import { reportStorageFailure } from '@/lib/storage'
 
 const STORAGE_KEY = 'dataforge.apiGlobals.v1'
 const MAX_ROWS = 200
@@ -274,7 +275,8 @@ function persistNow() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
   } catch {
-    /* 存储配额不足时保留内存数据 */
+    // 配额不足时保留内存数据，但要提示用户这些环境变量没有落盘
+    reportStorageFailure()
   }
 }
 
