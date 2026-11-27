@@ -6,7 +6,7 @@
  * → mergeGlobalHeaders，所以当前环境、公共请求头在批量运行里同样生效。
  * 断言复用 evaluateAssertions；没有断言的接口以「收到响应且状态码 < 400」记为通过。
  */
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { evaluateAssertions, type AssertionOutcome } from './assertions'
 import { cookieEnabled, mergeGlobalHeaders, timeoutSeconds, withVariables } from './globals'
 import type { ApiResponse, AssertionData, SavedApiRequest } from './request'
@@ -48,11 +48,6 @@ const running = ref(false)
 const run = ref<BatchRun | null>(null)
 const reportOpen = ref(false)
 const cancelRequested = ref(false)
-const progress = computed(() => ({
-  done: run.value?.items.length ?? 0,
-  total: run.value?.items.length ?? 0,
-}))
-
 let runSeq = 0
 
 function assertionLabel(row: AssertionData): string {

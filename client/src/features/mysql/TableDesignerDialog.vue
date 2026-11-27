@@ -147,7 +147,6 @@ const loadedStructure = ref<DbTableStructure | null>(null)
 const applyResults = ref<{ sql: string; ok: boolean; error?: string; detail?: string }[]>([])
 let sequence = 0
 
-const isExisting = computed(() => !props.isNew)
 const previewHint = computed(() => props.isNew ? '将生成 CREATE TABLE' : '将生成 ALTER TABLE')
 
 const CHARSET_ORDER = ['utf8mb4', 'utf8mb3', 'utf8', 'latin1', 'gbk', 'gb18030', 'big5', 'ascii', 'binary']

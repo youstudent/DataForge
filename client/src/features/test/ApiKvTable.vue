@@ -1,4 +1,6 @@
 <script setup lang="ts">
+/* rows 是与父组件共享的响应式数组，增删行直接作用于这份数据是既有约定 */
+/* eslint-disable vue/no-mutating-props */
 import { X } from 'lucide-vue-next'
 import { computed } from 'vue'
 import ApiHeaderCombobox from './ApiHeaderCombobox.vue'

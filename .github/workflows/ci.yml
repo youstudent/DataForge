@@ -61,6 +61,9 @@ jobs:
       - name: 类型检查
         run: npm run typecheck
 
+      - name: 代码规范检查
+        run: npm run lint
+
       - name: 单元测试 + 真实数据库用例
         run: npm test
 

@@ -1,7 +1,7 @@
 /** API 请求草稿的共享状态：API 请求页与压测台共用同一份请求列表 */
 import { computed, ref } from 'vue'
 import type {
-  ApiRequestPayload, ApiResponse, AssertionData, AssertionOperator, AssertionSource, AuthMode,
+  ApiRequestPayload, ApiResponse, AssertionData, AuthMode,
   BodyMode, FileData, KeyValueRow, RequestConfig, RowData,
 } from './request'
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import GlobalConfirm from '@/components/GlobalConfirm.vue'
 import IconRail from '@/components/IconRail.vue'
@@ -11,17 +11,19 @@ import { confirmDialog } from '@/composables/useConfirm'
 import { shortcut } from '@/lib/platform'
 import { useToast } from '@/composables/useToast'
 import ConnectionDialog from '@/features/mysql/ConnectionDialog.vue'
-import AiPanel from '@/features/mysql/AiPanel.vue'
 import EditorPane from '@/features/mysql/EditorPane.vue'
 import ObjectSidebar from '@/features/mysql/ObjectSidebar.vue'
 import ResultsPane from '@/features/mysql/ResultsPane.vue'
 import WorkspaceTabs from '@/features/mysql/WorkspaceTabs.vue'
 import { useWorkspace, type ConnectionProfile } from '@/features/mysql/workspace'
-import SettingsPage from '@/features/settings/SettingsPage.vue'
 import { resolveTheme, useSettings } from '@/features/settings/useSettings'
-import OpsPage from '@/features/ops/OpsPage.vue'
-import ApiTestPage from '@/features/test/ApiTestPage.vue'
 import { drafts as apiDrafts, isDirty as isApiDraftDirty } from '@/features/test/requests'
+
+// 非工作区页面按需加载，避免把运维终端、接口测试等体积带进首屏
+const SettingsPage = defineAsyncComponent(() => import('@/features/settings/SettingsPage.vue'))
+const ApiTestPage = defineAsyncComponent(() => import('@/features/test/ApiTestPage.vue'))
+const OpsPage = defineAsyncComponent(() => import('@/features/ops/OpsPage.vue'))
+const AiPanel = defineAsyncComponent(() => import('@/features/mysql/AiPanel.vue'))
 
 const workspace = useWorkspace()
 const { push } = useToast()
@@ -61,6 +63,8 @@ const paletteOpen = ref(false)
 const editingConnection = ref<ConnectionProfile | null>(null)
 const view = ref<'workspace' | 'settings' | 'test' | 'ops'>('workspace')
 const railView = ref('database')
+/** 运维页首次打开后常驻挂载，切走只隐藏，SSH 会话与终端输出不中断 */
+const opsVisited = ref(false)
 const sidebar = ref<InstanceType<typeof ObjectSidebar>>()
 const editorPane = ref<InstanceType<typeof EditorPane>>()
 
@@ -181,6 +185,7 @@ function openOps() {
   paletteOpen.value = false
   view.value = 'ops'
   railView.value = 'ops'
+  opsVisited.value = true
 }
 
 const pageLabel = computed(() => {
@@ -299,6 +304,7 @@ onMounted(() => {
   if (hash === 'test' || hash === 'ops' || hash === 'settings') {
     view.value = hash
     railView.value = hash
+    if (hash === 'ops') opsVisited.value = true
   }
 })
 
@@ -347,8 +353,8 @@ onBeforeUnmount(() => {
           <AiPanel v-if="workspace.aiOpen" @close="workspace.aiOpen = false" @open-settings="openSettings" />
         </template>
 
-        <!-- 常驻挂载，切走时仅隐藏，保证 SSH 会话与终端输出不中断 -->
-        <OpsPage v-show="view === 'ops'" />
+        <!-- 首次打开后常驻，切走时仅隐藏，保证 SSH 会话与终端输出不中断 -->
+        <OpsPage v-if="opsVisited" v-show="view === 'ops'" />
       </div>
     </div>
 

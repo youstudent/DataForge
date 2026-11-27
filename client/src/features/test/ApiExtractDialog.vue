@@ -20,15 +20,15 @@ const { variables, activeEnvironment } = useApiGlobals()
 /** 有激活环境时写入该环境，否则写进默认变量（与发送时的解析顺序一致） */
 const targetRows = computed(() => (activeEnvironment.value ? activeEnvironment.value.variables : variables.value))
 
-const path = ref('')
+const pathInput = ref('')
 const name = ref('')
 const error = ref('')
 
 watch(open, value => {
   if (!value) return
-  path.value = props.path ?? ''
+  pathInput.value = props.path ?? ''
   error.value = ''
-  name.value = path.value ? suggestName(path.value) : ''
+  name.value = pathInput.value ? suggestName(pathInput.value) : ''
 })
 
 function suggestName(rawPath: string): string {
@@ -43,7 +43,7 @@ function suggestName(rawPath: string): string {
   return last.replace(/[^A-Za-z0-9_.-]/g, '')
 }
 
-const result = computed(() => (path.value.trim() ? readJsonPath(props.json, path.value) : { ok: false, error: '请填写字段路径' }))
+const result = computed(() => (pathInput.value.trim() ? readJsonPath(props.json, pathInput.value) : { ok: false, error: '请填写字段路径' }))
 
 const preview = computed(() => {
   const current = result.value
@@ -75,13 +75,13 @@ function save() {
   if (existing) {
     existing.value = value
     existing.enabled = true
-    if (!existing.desc.trim()) existing.desc = `取自 ${path.value.trim()}`
+    if (!existing.desc.trim()) existing.desc = `取自 ${pathInput.value.trim()}`
   } else {
     const meaningful = rows.filter(row => row.key.trim() || row.value.trim())
     const row = blankRow()
     row.key = variableName
     row.value = value
-    row.desc = `取自 ${path.value.trim()}`
+    row.desc = `取自 ${pathInput.value.trim()}`
     if (activeEnvironment.value) {
       activeEnvironment.value.variables = [...meaningful, row, blankRow()]
     } else {
@@ -128,7 +128,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
             <label class="api-extract-field">
               <span>字段路径</span>
               <input
-                v-model="path"
+                v-model="pathInput"
                 class="api-field-input"
                 spellcheck="false"
                 placeholder="如 data.token、data.list[0].id"

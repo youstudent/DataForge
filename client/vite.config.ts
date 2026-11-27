@@ -28,4 +28,19 @@ export default defineConfig({
   plugins: [vue(), tailwindcss(), stripDevCsp()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   server: { strictPort: true },
+  build: {
+    rollupOptions: {
+      output: {
+        /** 第三方库按用途拆包：编辑器与终端体积大且更新频率低，独立成块便于缓存 */
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('@codemirror') || id.includes('codemirror') || id.includes('@lezer')) return 'editor'
+          if (id.includes('@xterm')) return 'terminal'
+          if (id.includes('lucide-vue-next')) return 'icons'
+          if (id.includes('@vue') || id.includes('/vue/') || id.includes('pinia')) return 'vue'
+          return 'vendor'
+        },
+      },
+    },
+  },
 })
