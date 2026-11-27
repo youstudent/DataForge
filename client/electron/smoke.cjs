@@ -98,6 +98,7 @@ async function run(win) {
   check('能进入设置页', await clickRail('设置'))
   await delay(1000)
   check('设置页已渲染', await js(`Boolean(document.querySelector('.settings-page'))`))
+  check('设置页显示更新入口', await js(`Boolean(document.querySelector('.set-update-form input'))`))
 
   check('能返回数据库工作区', await clickRail('数据库对象'))
   await delay(500)

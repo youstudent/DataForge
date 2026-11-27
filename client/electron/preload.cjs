@@ -84,8 +84,18 @@ contextBridge.exposeInMainWorld('desktop', {
       return () => ipcRenderer.removeListener('db:import-progress', listener)
     },
   },
-  ai: {
-    chat: payload => ipcRenderer.invoke('ai:chat', payload),
+  update: {
+    check: url => ipcRenderer.invoke('update:check', url),
+    download: payload => ipcRenderer.invoke('update:download', payload),
+    launch: filePath => ipcRenderer.invoke('update:launch', filePath),
+    showInFolder: filePath => ipcRenderer.invoke('update:show-file', filePath),
+    onProgress: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('update:progress', listener)
+      return () => ipcRenderer.removeListener('update:progress', listener)
+    },
+  },
+  ai: {    chat: payload => ipcRenderer.invoke('ai:chat', payload),
     cancel: requestId => ipcRenderer.invoke('ai:cancel', requestId),
     approveWrite: proposalId => ipcRenderer.invoke('ai:write-approve', proposalId),
     rejectWrite: proposalId => ipcRenderer.invoke('ai:write-reject', proposalId),

@@ -32,6 +32,8 @@ export interface SettingsState {
   /** 每 1M 输出 token 的单价 */
   aiPriceOut: number
   aiCurrency: AiCurrency
+  /** 自建更新清单 latest.json 的地址，空表示未配置 */
+  updateUrl: string
 }
 
 export const DEFAULT_ACCENT = '#7c3aed'
@@ -67,6 +69,7 @@ const DEFAULTS: SettingsState = {
   aiPriceIn: 0,
   aiPriceOut: 0,
   aiCurrency: 'USD',
+  updateUrl: '',
 }
 
 const STORAGE_KEY = 'dataforge.settings'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, Search } from 'lucide-vue-next'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { confirmDialog } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import {
@@ -33,6 +33,43 @@ const appInfoBridge = (window as unknown as {
 }).desktop?.appInfo
 const appInfo = ref<AppInfo | null>(null)
 
+interface UpdateResult {
+  ok: boolean
+  error?: string
+  current?: string
+  latest?: string
+  hasUpdate?: boolean
+  notes?: string
+  pubDate?: string
+  downloadUrl?: string
+  sha256?: string
+  fileName?: string
+}
+
+interface UpdateBridge {
+  check: (url: string) => Promise<UpdateResult>
+  download: (payload: { url: string; sha256?: string; fileName?: string }) => Promise<{
+    ok: boolean
+    error?: string
+    path?: string
+    bytes?: number
+  }>
+  launch: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+  showInFolder: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+  onProgress: (callback: (payload: { received: number; total: number }) => void) => () => void
+}
+
+const updateBridge = (window as unknown as { desktop?: { update?: UpdateBridge } }).desktop?.update
+const updateChecking = ref(false)
+const updateResult = ref<UpdateResult | null>(null)
+const updateError = ref('')
+const downloading = ref(false)
+const downloadReceived = ref(0)
+const downloadTotal = ref(0)
+const updateFilePath = ref('')
+const installing = ref(false)
+let stopUpdateProgress: (() => void) | null = null
+
 const runtimeLabel = computed(() => {
   const info = appInfo.value
   if (!info) return '未读取到桌面运行时信息；浏览器预览或未重启桌面端时会出现'
@@ -50,7 +87,7 @@ const hit = (...texts: string[]) => !query.value || texts.some(text => text.toLo
 const showAppearance = computed(() => hit('外观', '主题模式', '浅色', '暗色', '跟随系统', '主题配色', '强调色', '导航布局', '侧边栏', '顶部'))
 const showEditor = computed(() => hit('编辑器', '字体大小', '字号', '结果集分页', '每页', '自动补全', '格式化', '运行前', '表格'))
 const showAi = computed(() => hit('AI 助手', 'AI', '模型', 'API Key', '接口地址', 'Base URL', '大模型', 'OpenAI', 'DeepSeek', 'Ollama', '测试连接', '预设', '单价', '成本', 'Token'))
-const showAbout = computed(() => hit('关于', '应用名称', '版本号', '更新', '运行环境', 'Electron'))
+const showAbout = computed(() => hit('关于', '应用名称', '版本号', '更新', '更新源', 'latest.json', '自动更新', '运行环境', 'Electron'))
 const showTray = computed(() => hit('系统托盘', '托盘', '任务栏'))
 const showLaunch = computed(() => hit('开机自启动', '开机', '启动'))
 const showSecurity = computed(() => hit('数据与安全', '保存连接密码', '密码', '当前会话', '系统加密', '连接超时', '二次确认', 'UPDATE', 'DELETE'))
@@ -211,8 +248,122 @@ async function copyDiagnostics() {
   }
 }
 
-async function saveAiKey() {
-  if (!aiSupported) {
+function formatBytes(value: number) {
+  if (!value) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let size = value
+  let unit = 0
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024
+    unit += 1
+  }
+  return `${size.toFixed(unit === 0 || size >= 10 ? 0 : 1)} ${units[unit]}`
+}
+
+const updateProgress = computed(() => (
+  downloadTotal.value ? Math.min(100, Math.round((downloadReceived.value / downloadTotal.value) * 100)) : 0
+))
+
+async function checkUpdate() {
+  if (!updateBridge) {
+    updateError.value = '浏览器预览不支持自动更新，请在安装版中使用'
+    return
+  }
+  const url = state.updateUrl.trim()
+  if (!url) {
+    updateError.value = '请先填写 latest.json 地址'
+    return
+  }
+  updateChecking.value = true
+  updateError.value = ''
+  updateResult.value = null
+  updateFilePath.value = ''
+  downloadReceived.value = 0
+  downloadTotal.value = 0
+  try {
+    const result = await updateBridge.check(url)
+    if (!result.ok) {
+      updateError.value = result.error || '检查更新失败'
+      return
+    }
+    updateResult.value = result
+    push(
+      result.hasUpdate ? `发现新版本 ${result.latest}` : `当前已是最新版本（${result.current}）`,
+      result.hasUpdate ? 'success' : 'default',
+    )
+  } catch (error) {
+    updateError.value = error instanceof Error ? error.message : '检查更新失败'
+  } finally {
+    updateChecking.value = false
+  }
+}
+
+async function downloadUpdate() {
+  const result = updateResult.value
+  if (!updateBridge || !result?.downloadUrl || downloading.value) return
+  downloading.value = true
+  updateError.value = ''
+  downloadReceived.value = 0
+  downloadTotal.value = 0
+  stopUpdateProgress?.()
+  stopUpdateProgress = updateBridge.onProgress(payload => {
+    downloadReceived.value = payload.received
+    downloadTotal.value = payload.total
+  })
+  try {
+    const outcome = await updateBridge.download({
+      url: result.downloadUrl,
+      sha256: result.sha256,
+      fileName: result.fileName,
+    })
+    if (!outcome.ok || !outcome.path) {
+      updateError.value = outcome.error || '下载更新失败'
+      return
+    }
+    updateFilePath.value = outcome.path
+    push('更新包已下载，可以开始安装', 'success')
+  } catch (error) {
+    updateError.value = error instanceof Error ? error.message : '下载更新失败'
+  } finally {
+    downloading.value = false
+    stopUpdateProgress?.()
+    stopUpdateProgress = null
+  }
+}
+
+async function installUpdate() {
+  if (!updateBridge || !updateFilePath.value || installing.value) return
+  const ok = await confirmDialog({
+    title: '安装更新',
+    description: `将启动安装程序，把 DataForge 升级到 ${updateResult.value?.latest || '新版本'}`,
+    detail: '安装过程中应用可能需要关闭；安装完成后请重新启动 DataForge。',
+    confirmLabel: '启动安装程序',
+  })
+  if (!ok) return
+  installing.value = true
+  try {
+    const result = await updateBridge.launch(updateFilePath.value)
+    if (!result.ok) {
+      updateError.value = result.error || '无法启动安装程序'
+      return
+    }
+    push('安装程序已启动，完成后请重启应用', 'success')
+  } finally {
+    installing.value = false
+  }
+}
+
+async function showUpdateFile() {
+  if (!updateBridge || !updateFilePath.value) return
+  const result = await updateBridge.showInFolder(updateFilePath.value)
+  if (!result.ok) updateError.value = result.error || '无法打开下载目录'
+}
+
+onBeforeUnmount(() => {
+  stopUpdateProgress?.()
+})
+
+async function saveAiKey() {  if (!aiSupported) {
     push('请在桌面端配置 API Key', 'warning')
     return
   }
@@ -697,10 +848,62 @@ function resetAll() {
               </div>
             </div>
             <p class="set-hint">{{ runtimeLabel }}</p>
-            <div class="set-row">
+            <div class="set-row is-stack">
               <div class="set-row-text">
                 <span class="set-row-label">自动更新</span>
-                <span class="set-row-desc">当前构建未配置发布源，请手动获取新版本</span>
+                <span class="set-row-desc">填写自建 latest.json 地址，检查并下载当前平台的安装包</span>
+              </div>
+              <div class="set-update-form">
+                <input
+                  v-model="state.updateUrl"
+                  class="set-input is-mono"
+                  type="url"
+                  placeholder="https://example.com/latest.json"
+                  aria-label="更新源地址"
+                  :disabled="updateChecking || downloading"
+                />
+                <button
+                  class="set-btn"
+                  type="button"
+                  :disabled="updateChecking || downloading || !state.updateUrl.trim()"
+                  @click="checkUpdate"
+                >
+                  {{ updateChecking ? '检查中…' : '检查更新' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="updateResult" class="set-update-result">
+              <p class="set-hint">
+                当前 {{ updateResult.current || '—' }} · 最新 {{ updateResult.latest || '—' }}
+                <template v-if="!updateResult.hasUpdate">（已是最新）</template>
+              </p>
+              <pre v-if="updateResult.hasUpdate && updateResult.notes" class="set-update-notes">{{ updateResult.notes }}</pre>
+              <div v-if="updateResult.hasUpdate" class="set-update-actions">
+                <button
+                  class="set-btn is-primary"
+                  type="button"
+                  :disabled="downloading || installing || (!updateFilePath && !updateResult.downloadUrl)"
+                  @click="updateFilePath ? installUpdate() : downloadUpdate()"
+                >
+                  {{ downloading ? '下载中…' : updateFilePath ? '安装更新' : '下载更新' }}
+                </button>
+                <button v-if="updateFilePath" class="set-btn" type="button" @click="showUpdateFile">
+                  打开下载目录
+                </button>
+              </div>
+              <p v-if="downloading" class="set-hint">
+                已下载 {{ formatBytes(downloadReceived) }}
+                <template v-if="downloadTotal"> / {{ formatBytes(downloadTotal) }}（{{ updateProgress }}%）</template>
+              </p>
+            </div>
+            <p v-if="updateError" class="dlg-warning">{{ updateError }}</p>
+            <p v-if="!updateBridge" class="set-hint">浏览器预览不支持自动更新，请在安装版中使用。</p>
+
+            <div class="set-row">
+              <div class="set-row-text">
+                <span class="set-row-label">诊断信息</span>
+                <span class="set-row-desc">复制版本、运行时与设置摘要，便于反馈问题</span>
               </div>
               <button class="set-btn" type="button" @click="copyDiagnostics">复制诊断信息</button>
             </div>

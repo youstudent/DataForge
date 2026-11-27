@@ -45,6 +45,7 @@ const EXPECTED = [
   'sql:open', 'sql:save',
   'sqlite:create-file', 'sqlite:pick-file', 'sqlite:table-design-apply', 'sqlite:table-design-preview',
   'ssh:pick-key', 'task:cancel',
+  'update:check', 'update:download', 'update:launch', 'update:show-file',
 ]
 
 function channelsOf(file) {
@@ -75,5 +76,5 @@ test('IPC 通道：主进程入口只保留设置同步监听，其余按域注�
   assert.match(main, /on\('settings:sync'/)
   assert.equal(channelsOf(path.join(electronDir, 'main.cjs')).length, 0)
   const modules = fs.readdirSync(path.join(electronDir, 'ipc')).filter(name => name.endsWith('.cjs'))
-  assert.deepEqual(modules.sort(), ['ai.cjs', 'app.cjs', 'db.cjs', 'files.cjs', 'net.cjs', 'ops.cjs'])
+  assert.deepEqual(modules.sort(), ['ai.cjs', 'app.cjs', 'db.cjs', 'files.cjs', 'net.cjs', 'ops.cjs', 'update.cjs'])
 })

@@ -33,8 +33,27 @@ setStorageFailureHandler(() => push('本地存储写入失败，部分配置重�
 const settings = useSettings()
 settings.apply()
 
-interface DesktopBridge { syncSettings?: (payload: Record<string, unknown>) => void }
+interface DesktopBridge {
+  syncSettings?: (payload: Record<string, unknown>) => void
+  update?: {
+    check: (url: string) => Promise<{ ok: boolean; hasUpdate?: boolean; latest?: string }>
+  }
+}
 const desktop = (window as unknown as { desktop?: DesktopBridge }).desktop
+
+/** 已配置更新源时，启动后静默检查一次；有更新只提示，不自动下载 */
+async function checkUpdateOnStartup() {
+  const url = settings.state.updateUrl.trim()
+  if (!url || !desktop?.update) return
+  try {
+    const result = await desktop.update.check(url)
+    if (result.ok && result.hasUpdate && result.latest) {
+      push(`发现新版本 ${result.latest}，可在「设置 · 关于」中下载`, 'default')
+    }
+  } catch {
+    /* 启动检查失败不打扰用户，可在设置页手动重试 */
+  }
+}
 
 watch(
   () => [
@@ -304,6 +323,7 @@ onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('beforeunload', onBeforeUnload)
   void workspace.hydrateConnections()
+  void checkUpdateOnStartup()
   // 支持 #test / #ops / #settings 深链直达对应页面
   const hash = window.location.hash.replace(/^#/, '')
   if (hash === 'test' || hash === 'ops' || hash === 'settings') {

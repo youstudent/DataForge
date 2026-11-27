@@ -432,6 +432,7 @@ require('./ipc/files.cjs')(ipcContext)
 require('./ipc/ops.cjs')(ipcContext)
 require('./ipc/ai.cjs')(ipcContext)
 require('./ipc/net.cjs')(ipcContext)
+require('./ipc/update.cjs')(ipcContext)
 app.whenReady().then(() => {
   app.setAppUserModelId(APP_ID)
   if (app.isPackaged || IS_SMOKE) {
