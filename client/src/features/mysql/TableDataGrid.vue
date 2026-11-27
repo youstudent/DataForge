@@ -8,7 +8,7 @@ import { confirmDialog } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import CellEditorDialog from './CellEditorDialog.vue'
 import type { DbCell, DbColumn } from './db'
-import { useWorkspace, type CellValue, type DraftInsert } from './workspace'
+import { useWorkspace, type CellValue, type DraftInsert, type TableOrder } from './workspace'
 
 const workspace = useWorkspace()
 const { push } = useToast()
@@ -36,12 +36,24 @@ const canEdit = computed(() => Boolean(
 ))
 const draftCount = computed(() => workspace.tableDraftSummary(tab.value?.id).total)
 const sortList = computed(() => tab.value?.orderBy ?? [])
+/** 列名 -> 排序位置与方向，表头每个单元格查询 O(1) */
+const sortMap = computed(() => {
+  const map = new Map<string, { direction: TableOrder['direction']; position: number; total: number }>()
+  sortList.value.forEach((order, index) => {
+    map.set(order.column, {
+      direction: order.direction,
+      position: index + 1,
+      total: sortList.value.length,
+    })
+  })
+  return map
+})
 /** 某列在多列排序中的位置（1 起）与方向；未参与排序返回 null */
 function sortOf(column: string) {
-  const index = sortList.value.findIndex(order => order.column === column)
-  if (index < 0) return null
-  return { direction: sortList.value[index].direction, position: index + 1, total: sortList.value.length }
+  return sortMap.value.get(column) ?? null
 }
+/** 提交冲突行按集合判断，避免模板里逐行 includes */
+const conflictRowSet = computed(() => new Set(tab.value?.conflictRows ?? []))
 const container = ref<HTMLElement>()
 const viewportWidth = ref(0)
 let resizeObserver: ResizeObserver | null = null
@@ -50,11 +62,11 @@ let resizeObserver: ResizeObserver | null = null
 const baseWidths = computed<Record<string, number>>(() => {
   const result: Record<string, number> = {}
   for (const { column } of visibleColumns.value) {
-    const metaColumn = meta.value?.columns.find(item => item.name === column.name)
+    const info = infoOf(column)
     const textWidth = Math.max(
       column.name.length * 8,
-      columnType(column).length * 7,
-      (metaColumn?.comment?.length ?? 0) * 12,
+      info.type.length * 7,
+      info.comment.length * 12,
     )
     result[column.name] = Math.max(180, Math.min(360, textWidth + 76))
   }
@@ -97,47 +109,95 @@ const minWidth = computed(() => 48
 
 const NUMERIC = new Set(['INT', 'BIGINT', 'TINYINT', 'SMALLINT', 'MEDIUMINT', 'DECIMAL', 'FLOAT', 'DOUBLE', 'BIT'])
 
-function isNumeric(column: DbColumn) {
-  return NUMERIC.has(column.type.toUpperCase())
+/** 按列类型归类，表头类型标签与单元格对齐方式共用 */
+function toneOfType(type: string) {
+  const lower = type.toLowerCase()
+  if (/^(tinyint|smallint|mediumint|int|bigint|decimal|numeric|float|double|bit|year)/.test(lower)) return 'is-number'
+  if (/^(char|varchar|tinytext|text|mediumtext|longtext|binary|varbinary|tinyblob|blob|mediumblob|longblob|json)/.test(lower)) return 'is-string'
+  if (/^(date|datetime|timestamp|time)/.test(lower)) return 'is-date'
+  if (/^(enum|set)/.test(lower)) return 'is-enum'
+  return 'is-other'
 }
 
-/** 优先显示 information_schema 的完整列类型，例如 varchar(255) */
+interface ColumnInfo {
+  /** 优先展示 information_schema 的完整类型，例如 varchar(255) */
+  type: string
+  comment: string
+  writable: boolean
+  autoIncrement: boolean
+  numeric: boolean
+  flag: 'primary' | 'unique' | ''
+  tone: string
+}
+
+/**
+ * 列元信息按列名缓存：每个单元格都要读类型、备注、是否可写，
+ * 直接在模板里查 meta.columns 会退化成 行 × 列 次线性查找。
+ */
+const columnInfos = computed(() => {
+  const map = new Map<string, ColumnInfo>()
+  const metaColumns = meta.value?.columns ?? []
+  const primaryKey = meta.value?.primaryKey ?? []
+  const uniqueKeys = meta.value?.uniqueKeys ?? []
+  for (const column of columns.value) {
+    const metaColumn = metaColumns.find(item => item.name === column.name)
+    const type = metaColumn?.columnType || column.type
+    map.set(column.name, {
+      type,
+      comment: metaColumn?.comment?.trim() || '',
+      writable: Boolean(metaColumn) && !/(VIRTUAL|STORED) GENERATED/i.test(metaColumn?.extra || ''),
+      autoIncrement: /auto_increment/i.test(metaColumn?.extra || ''),
+      numeric: NUMERIC.has(column.type.toUpperCase()),
+      flag: primaryKey.includes(column.name)
+        ? 'primary'
+        : uniqueKeys.some(key => key.columns.includes(column.name)) ? 'unique' : '',
+      tone: toneOfType(type),
+    })
+  }
+  return map
+})
+
+/** 元信息缺失（结构还没加载完）时按列本身兜底 */
+function infoOf(column: DbColumn): ColumnInfo {
+  return columnInfos.value.get(column.name) ?? {
+    type: column.type,
+    comment: '',
+    writable: false,
+    autoIncrement: false,
+    numeric: NUMERIC.has(column.type.toUpperCase()),
+    flag: '',
+    tone: toneOfType(column.type),
+  }
+}
+
+function isNumeric(column: DbColumn) {
+  return infoOf(column).numeric
+}
+
 function columnType(column: DbColumn) {
-  const metaColumn = meta.value?.columns.find(item => item.name === column.name)
-  return metaColumn?.columnType || column.type
+  return infoOf(column).type
 }
 
 /** 字段备注（COLUMN_COMMENT），为空时不显示 */
 function columnComment(column: DbColumn) {
-  const metaColumn = meta.value?.columns.find(item => item.name === column.name)
-  return metaColumn?.comment?.trim() || ''
+  return infoOf(column).comment
 }
 
 /** 主键 / 唯一键标记 */
-function columnFlag(column: DbColumn): 'primary' | 'unique' | '' {
-  if (meta.value?.primaryKey.includes(column.name)) return 'primary'
-  if (meta.value?.uniqueKeys.some(key => key.columns.includes(column.name))) return 'unique'
-  return ''
+function columnFlag(column: DbColumn) {
+  return infoOf(column).flag
 }
 
 function isWritable(column: DbColumn) {
-  const metaColumn = meta.value?.columns.find(item => item.name === column.name)
-  if (!metaColumn) return false
-  return !/(VIRTUAL|STORED) GENERATED/i.test(metaColumn.extra || '')
+  return infoOf(column).writable
 }
 
 function isAutoIncrement(column: DbColumn) {
-  const metaColumn = meta.value?.columns.find(item => item.name === column.name)
-  return /auto_increment/i.test(metaColumn?.extra || '')
+  return infoOf(column).autoIncrement
 }
 
 function typeTone(column: DbColumn) {
-  const type = columnType(column).toLowerCase()
-  if (/^(tinyint|smallint|mediumint|int|bigint|decimal|numeric|float|double|bit|year)/.test(type)) return 'is-number'
-  if (/^(char|varchar|tinytext|text|mediumtext|longtext|binary|varbinary|tinyblob|blob|mediumblob|longblob|json)/.test(type)) return 'is-string'
-  if (/^(date|datetime|timestamp|time)/.test(type)) return 'is-date'
-  if (/^(enum|set)/.test(type)) return 'is-enum'
-  return 'is-other'
+  return infoOf(column).tone
 }
 
 interface DisplayRow {
@@ -149,6 +209,26 @@ interface DisplayRow {
   insert?: DraftInsert
   deleted: boolean
   dirty: boolean
+  /** 与 columns 对齐的展示值，模板按列序号直接读取，不再逐格计算 */
+  cells: CellValue[]
+  /** 有草稿改动的列名，用于 is-draft 样式判断 */
+  changedColumns: Set<string>
+}
+
+const NULL_CELL: CellValue = { kind: 'null' }
+const DEFAULT_CELL: CellValue = { kind: 'default' }
+
+function existingCells(row: DbCell[], changes?: Record<string, CellValue>): CellValue[] {
+  return columns.value.map((column, index) => {
+    const change = changes?.[column.name]
+    if (change) return change
+    const value = row[index] ?? null
+    return value === null ? NULL_CELL : { kind: 'value', value }
+  })
+}
+
+function insertCells(values?: Record<string, CellValue>) {
+  return columns.value.map(column => values?.[column.name] ?? DEFAULT_CELL)
 }
 
 function originalOf(row: DbCell[]) {
@@ -166,6 +246,7 @@ const displayRows = computed<DisplayRow[]>(() => {
   rows.value.forEach((row, index) => {
     const rowKey = canEdit.value ? rowKeyOf(row) : 'row-' + index
     const draft = tab.value?.draft.rows[rowKey]
+    const changedColumns = new Set(Object.keys(draft?.changes ?? {}))
     list.push({
       key: rowKey,
       kind: 'existing',
@@ -173,7 +254,9 @@ const displayRows = computed<DisplayRow[]>(() => {
       row,
       rowKey,
       deleted: Boolean(draft?.deleted),
-      dirty: Boolean(draft && (draft.deleted || Object.keys(draft.changes).length)),
+      dirty: Boolean(draft && (draft.deleted || changedColumns.size)),
+      cells: existingCells(row, draft?.changes),
+      changedColumns,
     })
   })
   for (const insert of tab.value?.draft.inserts ?? []) {
@@ -185,24 +268,19 @@ const displayRows = computed<DisplayRow[]>(() => {
       insert,
       deleted: false,
       dirty: true,
+      cells: insertCells(insert.values),
+      changedColumns: new Set(),
     })
   }
   return list
 })
 
-function cellOf(row: DisplayRow, column: string, index: number): CellValue {
-  if (row.kind === 'insert') {
-    return row.insert?.values[column] ?? { kind: 'default' }
-  }
-  const change = tab.value?.draft.rows[row.rowKey]?.changes[column]
-  if (change) return change
-  const value = row.row?.[index] ?? null
-  return value === null ? { kind: 'null' } : { kind: 'value', value }
+function cellOf(row: DisplayRow, index: number): CellValue {
+  return row.cells[index] ?? NULL_CELL
 }
 
 function isDraft(row: DisplayRow, column: string) {
-  if (row.kind === 'insert') return false
-  return Boolean(tab.value?.draft.rows[row.rowKey]?.changes[column])
+  return row.changedColumns.has(column)
 }
 
 interface EditingState {
@@ -280,7 +358,7 @@ function isJsonColumn(column: DbColumn) {
 /** JSON 列、含换行或超长的文本直接开大编辑器；其余仍用单行内联编辑 */
 function shouldUseBigEditor(row: DisplayRow, column: DbColumn, columnIndex: number) {
   if (isJsonColumn(column)) return true
-  const cell = cellOf(row, column.name, columnIndex)
+  const cell = cellOf(row, columnIndex)
   const text = cell.kind === 'value' ? String(cell.value ?? '') : ''
   return text.length > 240 || text.includes('\n')
 }
@@ -295,7 +373,7 @@ function openBigEditor(row: DisplayRow, column: DbColumn, columnIndex: number) {
     push('生成列不可编辑', 'warning')
     return
   }
-  const cell = cellOf(row, column.name, columnIndex)
+  const cell = cellOf(row, columnIndex)
   bigEditor.value = {
     rowKey: row.rowKey,
     insertId: row.insert?.id,
@@ -338,7 +416,7 @@ function startEdit(row: DisplayRow, column: DbColumn, columnIndex: number) {
     openBigEditor(row, column, columnIndex)
     return
   }
-  const value = cellOf(row, column.name, columnIndex)
+  const value = cellOf(row, columnIndex)
   editing.value = {
     rowKey: row.rowKey,
     insertId: row.insert?.id,
@@ -480,13 +558,13 @@ function isCellSelected(rowIndex: number, columnIndex: number) {
     && columnIndex >= range.c1 && columnIndex <= range.c2)
 }
 
-function cellText(row: DisplayRow, column: DbColumn, index: number) {
-  const cell = cellOf(row, column.name, index)
+function cellText(row: DisplayRow, index: number) {
+  const cell = cellOf(row, index)
   return cell.kind === 'value' ? String(cell.value ?? '') : ''
 }
 
 function rowText(row: DisplayRow) {
-  return visibleColumns.value.map(entry => cellText(row, entry.column, entry.index)).join('\t')
+  return visibleColumns.value.map(entry => cellText(row, entry.index)).join('\t')
 }
 
 /** 标识符转义：反引号成对出现 */
@@ -514,7 +592,7 @@ function rowWhere(row: DisplayRow, useAllColumns: boolean) {
   for (const name of names) {
     const entry = visibleColumns.value.find(item => item.column.name === name)
     if (!entry) continue
-    const cell = cellOf(row, name, entry.index)
+    const cell = cellOf(row, entry.index)
     const value = cell.kind === 'value' ? cell.value : null
     if (value === null) conditions.push(`${quoteIdent(name)} IS NULL`)
     else conditions.push(`${quoteIdent(name)} = ${sqlLiteral(entry.column, value)}`)
@@ -527,7 +605,7 @@ function rowInsertSql(row: DisplayRow) {
   if (!target?.database) return ''
   const names = visibleColumns.value.map(entry => quoteIdent(entry.column.name))
   const values = visibleColumns.value.map(entry => {
-    const cell = cellOf(row, entry.column.name, entry.index)
+    const cell = cellOf(row, entry.index)
     return sqlLiteral(entry.column, cell.kind === 'value' ? cell.value : null)
   })
   return `INSERT INTO ${quoteIdent(target.database)}.${quoteIdent(target.table)} (${names.join(', ')}) VALUES (${values.join(', ')});`
@@ -538,7 +616,7 @@ function rowUpdateSql(row: DisplayRow) {
   if (!target?.database) return ''
   const assignments: string[] = []
   for (const entry of visibleColumns.value) {
-    const cell = cellOf(row, entry.column.name, entry.index)
+    const cell = cellOf(row, entry.index)
     assignments.push(`${quoteIdent(entry.column.name)} = ${sqlLiteral(entry.column, cell.kind === 'value' ? cell.value : null)}`)
   }
   const where = rowWhere(row, (meta.value?.identifier?.columns ?? meta.value?.primaryKey ?? []).length === 0)
@@ -557,7 +635,7 @@ async function writeClipboard(text: string, label: string) {
 function copyCell(row: DisplayRow, column: DbColumn) {
   const index = columns.value.findIndex(item => item.name === column.name)
   if (index < 0) return
-  void writeClipboard(cellText(row, column, index), '单元格')
+  void writeClipboard(cellText(row, index), '单元格')
 }
 
 function copyRow(row: DisplayRow) {
@@ -573,7 +651,7 @@ function copySelectedRange() {
   for (let rowIndex = range.r1; rowIndex <= range.r2; rowIndex += 1) {
     const row = displayRows.value[rowIndex]
     if (!row) continue
-    const values: string[] = selected.map(entry => cellText(row, entry.column, entry.index))
+    const values: string[] = selected.map(entry => cellText(row, entry.index))
     lines.push(values.join('\t'))
   }
   const rowCount = range.r2 - range.r1 + 1
@@ -1165,7 +1243,7 @@ function reloadMetaIfMissing() {
           class="tdg-row"
           :class="{
             'is-selected': isRowSelected(row),
-            'is-conflict': row.kind === 'existing' && Boolean(tab.conflictRows.includes(row.rowKey)),
+            'is-conflict': row.kind === 'existing' && conflictRowSet.has(row.rowKey),
             'is-deleted': row.deleted,
             'is-insert': row.kind === 'insert',
             'is-dirty': row.dirty && !row.deleted,
@@ -1216,9 +1294,9 @@ function reloadMetaIfMissing() {
               </button>
             </div>
             <div v-else class="tdg-cell-inner">
-              <span v-if="cellOf(row, entry.column.name, entry.index).kind === 'null'" class="raw-null">NULL</span>
-              <span v-else-if="cellOf(row, entry.column.name, entry.index).kind === 'default'" class="tdg-default">DEFAULT</span>
-              <span v-else class="raw-value" :class="{ 'is-num': isNumeric(entry.column) }">{{ cellOf(row, entry.column.name, entry.index).value }}</span>
+              <span v-if="cellOf(row, entry.index).kind === 'null'" class="raw-null">NULL</span>
+              <span v-else-if="cellOf(row, entry.index).kind === 'default'" class="tdg-default">DEFAULT</span>
+              <span v-else class="raw-value" :class="{ 'is-num': isNumeric(entry.column) }">{{ cellOf(row, entry.index).value }}</span>
             </div>
           </td>
 
