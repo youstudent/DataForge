@@ -10,6 +10,8 @@
  */
 const fs = require('node:fs')
 const path = require('node:path')
+const csv = require('./csv.cjs')
+const importSource = require('./import-source.cjs')
 
 /** id -> { db, file, profile, transaction, active, tableMetaCache } */
 const entries = new Map()
@@ -1868,8 +1870,174 @@ async function tableConvertCharsetApply() {
   return { ok: false, error: UNSUPPORTED_CHARSET }
 }
 
-async function tableImport() {
-  return { ok: false, error: 'SQLite 暂不支持在表格中导入 CSV，请使用 SQL 语句写入数据' }
+const IMPORT_CONFLICT_MODES = new Set(['insert', 'ignore', 'upsert'])
+const MAX_IMPORT_BATCH = 400
+/** 老版本 SQLite 的变量上限是 999，按目标列数反推每批行数，留一点余量 */
+const SQL_VARIABLE_LIMIT = 900
+
+function cancelledError(label) {
+  const error = new Error(label || '操作已取消')
+  error.cancelled = true
+  return error
+}
+
+/** 与 db.cjs 的 taskContext 协议保持一致：进度、取消检查，未传入时退化为空实现 */
+function importTaskContext(op) {
+  const signal = (op && op.signal) || {}
+  return {
+    signal,
+    report(payload) {
+      try {
+        if (op && typeof op.progress === 'function') op.progress(payload)
+      } catch {
+        /* 进度推送失败不影响导入本身 */
+      }
+    },
+    check(label) {
+      if (signal.cancelled) throw cancelledError(label)
+    },
+  }
+}
+
+/** 生成批量 INSERT；ignore 用 OR IGNORE，upsert 用 ON CONFLICT DO UPDATE 覆盖冲突行 */
+function buildImportSql(mode, target, columns, rowCount) {
+  const placeholders = columns.map(() => '?').join(', ')
+  const values = Array.from({ length: rowCount }, () => `(${placeholders})`).join(', ')
+  const head = `INSERT${mode === 'ignore' ? ' OR IGNORE' : ''} INTO ${target} (${columns.join(', ')}) VALUES ${values}`
+  if (mode !== 'upsert') return head
+  const updates = columns
+    .map(column => `${column} = excluded.${column}`)
+    .join(', ')
+  return `${head} ON CONFLICT DO UPDATE SET ${updates}`
+}
+
+/**
+ * SQLite 数据导入：与 MySQL 导入共用文件令牌、预览与映射协议，
+ * 差异只在写入方式——node:sqlite 是同步 API，按批插入并主动让出事件循环。
+ */
+async function tableImport(payload, op = {}) {
+  const options = payload || {}
+  let entry = null
+  try {
+    entry = requireEntry(options.connectionId)
+  } catch (error) {
+    return fail(error)
+  }
+  if (entry.transaction) return { ok: false, error: '当前连接有未提交事务，请先提交或回滚' }
+
+  const task = importTaskContext(op)
+  const started = Date.now()
+  const db = entry.db
+  let began = false
+  try {
+    const database = requireName(options.database, '数据库')
+    const table = requireName(options.table, '表')
+    entry.tableMetaCache.delete(database + '.' + table)
+    const meta = cachedTableMeta(entry, database, table)
+    if (meta.type !== 'table') throw new Error('视图不支持导入数据')
+
+    // rowid 是为了定位行补出来的伪列，生成列不可写，都不能作为导入目标
+    const allowed = new Map(meta.columns
+      .filter(column => column.extra !== 'generated' && column.extra !== 'rowid')
+      .map(column => [column.name.toLowerCase(), column.name]))
+    const mapping = Array.isArray(options.mapping) ? options.mapping : []
+    const targets = []
+    const targetNames = new Set()
+    for (let index = 0; index < mapping.length; index += 1) {
+      const rawName = String(mapping[index] ?? '').trim()
+      if (!rawName) continue
+      const name = allowed.get(rawName.toLowerCase())
+      if (!name) throw new Error(`目标字段 ${rawName} 不存在、不可写或是生成列`)
+      if (targetNames.has(name.toLowerCase())) throw new Error(`目标字段 ${name} 重复映射`)
+      targetNames.add(name.toLowerCase())
+      targets.push({ name, index })
+    }
+    if (!targets.length) throw new Error('至少映射一个目标字段')
+
+    const filePath = csv.resolveFile(options.filePath)
+    const delimiter = csv.normalizeDelimiter(options.delimiter)
+    const format = importSource.normalizeFormat(options.format)
+    const hasHeader = Boolean(options.header)
+    const nullAsEmpty = options.nullAsEmpty !== false
+    const requestedBatch = Math.min(Math.max(Number(options.batchSize) || 400, 1), MAX_IMPORT_BATCH)
+    const batchSize = Math.min(requestedBatch, Math.max(1, Math.floor(SQL_VARIABLE_LIMIT / targets.length)))
+    const conflictMode = IMPORT_CONFLICT_MODES.has(options.conflictMode) ? options.conflictMode : 'insert'
+    const columns = targets.map(target => quoteIdent(target.name))
+    const target = tableRef(db, database, table)
+
+    db.exec('BEGIN IMMEDIATE')
+    began = true
+    task.report({ phase: 'reading', rows: 0, inserted: 0, mode: conflictMode })
+
+    let inserted = 0
+    let dataRows = 0
+    let readRows = 0
+    let headerSkipped = !hasHeader
+    let batch = []
+    let batchStart = 1
+
+    const flush = async () => {
+      if (!batch.length) return
+      const values = []
+      for (const row of batch) for (const value of row) values.push(value)
+      const sql = buildImportSql(conflictMode, target, columns, batch.length)
+      task.check('导入已取消')
+      try {
+        db.prepare(sql).run(...values)
+      } catch (error) {
+        if (task.signal.cancelled) throw cancelledError('导入已取消')
+        throw new Error(`第 ${batchStart} 行附近导入失败：${rawMessage(error)}`)
+      }
+      inserted += batch.length
+      dataRows += batch.length
+      batchStart = dataRows + 1
+      batch = []
+      task.report({ phase: 'writing', rows: readRows, inserted, mode: conflictMode })
+      // 同步写入期间无法响应取消，逐批让出事件循环
+      await new Promise(resolve => setImmediate(resolve))
+    }
+
+    for await (const row of importSource.readImportRows(filePath, { format, delimiter })) {
+      if (!headerSkipped) {
+        headerSkipped = true
+        continue
+      }
+      const values = targets.map(item => {
+        const raw = item.index < row.length ? row[item.index] : ''
+        if (nullAsEmpty && raw === '') return null
+        return raw
+      })
+      batch.push(values)
+      readRows += 1
+      if (readRows % 200 === 0) {
+        task.check('导入已取消')
+        task.report({ phase: 'reading', rows: readRows, inserted })
+      }
+      if (batch.length >= batchSize) await flush()
+    }
+    await flush()
+    if (!inserted) throw new Error('文件中没有可导入的数据行')
+    task.check('导入已取消')
+    task.report({ phase: 'committing', rows: readRows, inserted })
+    db.exec('COMMIT')
+    began = false
+    entry.tableMetaCache.delete(database + '.' + table)
+    return {
+      ok: true,
+      inserted,
+      conflictMode,
+      elapsed: `${Date.now() - started} ms`,
+      filePath,
+      database,
+      table,
+    }
+  } catch (error) {
+    if (began) {
+      try { db.exec('ROLLBACK') } catch { /* 回滚失败时保留原始错误 */ }
+    }
+    if (error && error.cancelled) return { ok: false, canceled: true, error: '导入已取消，事务已回滚' }
+    return fail(error)
+  }
 }
 
 async function redisUnavailable() {

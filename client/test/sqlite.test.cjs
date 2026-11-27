@@ -306,3 +306,67 @@ test('SQLite：无主键表用 rowid 修改与删除', async () => {
   const after = await sqlite.tablePage({ connectionId, database: 'main', table: 'note', page: 1, pageSize: 10 })
   assert.deepEqual(after.rows, [[1, 'aa']])
 })
+
+test('SQLite：CSV 导入支持 insert / ignore / upsert 与取消回滚', async () => {
+  await run('imp-1', 'CREATE TABLE imported (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, age INTEGER, code TEXT UNIQUE)')
+  const csvFile = path.join(dir, 'import.csv')
+  const base = {
+    connectionId,
+    database: 'main',
+    table: 'imported',
+    filePath: csvFile,
+    format: 'csv',
+    header: true,
+    mapping: ['name', 'age', 'code'],
+  }
+  const fetchRows = async () => {
+    const page = await sqlite.tablePage({ connectionId, database: 'main', table: 'imported', page: 1, pageSize: 50 })
+    assert.equal(page.ok, true, page.error)
+    return page.rows
+  }
+
+  fs.writeFileSync(csvFile, 'name,age,code\nAda,36,A1\nBob,20,B1\n', 'utf8')
+  // 每批 1 行，验证多批拼接与占位符数量
+  const inserted = await sqlite.tableImport({ ...base, conflictMode: 'insert', batchSize: 1 })
+  assert.equal(inserted.ok, true, inserted.error)
+  assert.equal(inserted.inserted, 2)
+  assert.equal((await fetchRows()).length, 2)
+
+  // ignore：重复行跳过，新行照常写入
+  fs.writeFileSync(csvFile, 'name,age,code\nAda,99,A1\nCara,28,C1\n', 'utf8')
+  const ignored = await sqlite.tableImport({ ...base, conflictMode: 'ignore' })
+  assert.equal(ignored.ok, true, ignored.error)
+  const rowsAfterIgnore = await fetchRows()
+  assert.equal(rowsAfterIgnore.length, 3)
+  assert.deepEqual(rowsAfterIgnore.find(row => row[3] === 'A1').slice(1, 3), ['Ada', 36])
+
+  // upsert：冲突行按文件值覆盖
+  fs.writeFileSync(csvFile, 'name,age,code\nAda,44,A1\n', 'utf8')
+  const upserted = await sqlite.tableImport({ ...base, conflictMode: 'upsert' })
+  assert.equal(upserted.ok, true, upserted.error)
+  const rowsAfterUpsert = await fetchRows()
+  assert.equal(rowsAfterUpsert.length, 3)
+  assert.deepEqual(rowsAfterUpsert.find(row => row[3] === 'A1').slice(1, 3), ['Ada', 44])
+
+  // 取消：开始前已标记取消，整批回滚且不落库
+  fs.writeFileSync(csvFile, 'name,age,code\nZed,1,Z1\n', 'utf8')
+  const cancelled = await sqlite.tableImport({ ...base }, { signal: { cancelled: true } })
+  assert.equal(cancelled.ok, false)
+  assert.equal(cancelled.canceled, true)
+  assert.match(cancelled.error, /导入已取消/)
+  assert.equal((await fetchRows()).length, 3)
+
+  // 无主键表的 rowid 伪列不能作为导入目标
+  fs.writeFileSync(csvFile, 'body\nhello\n', 'utf8')
+  const rejected = await sqlite.tableImport({
+    ...base, table: 'note', mapping: ['rowid'],
+  })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.error, /不存在、不可写/)
+
+  // 空文件（只有表头）给出明确提示
+  fs.writeFileSync(csvFile, 'name,age,code\n', 'utf8')
+  const empty = await sqlite.tableImport({ ...base })
+  assert.equal(empty.ok, false)
+  assert.match(empty.error, /没有可导入的数据行/)
+})

@@ -74,10 +74,16 @@ const connectionReady = computed(() => {
   const id = tab.value?.connectionId
   return Boolean(id && workspace.connections.some(item => item.id === id && item.status === 'connected'))
 })
-/** SQLite 暂不支持 CSV 导入，直接隐藏入口 */
+/** SQLite 库不支持 MySQL 的表设计器 / 字符集，但数据导入走同一套管道 */
 const isSqlite = computed(() => {
   const id = tab.value?.connectionId
   return workspace.connections.find(item => item.id === id)?.source === 'sqlite'
+})
+/** 导入被引擎限制的原因：SQLite 直接支持，MySQL 需要 InnoDB 才能整体回滚 */
+const importBlockedReason = computed(() => {
+  const meta = tab.value?.meta
+  if (!meta || meta.type !== 'table' || isSqlite.value) return ''
+  return String(meta.engine || '').toLowerCase() === 'innodb' ? '' : '数据导入仅支持 InnoDB 引擎'
 })
 const commitBusy = ref(false)
 
@@ -341,7 +347,8 @@ function openImport() {
   const current = tab.value
   if (!current?.meta || current.meta.type !== 'table') return
   if (current.committing || current.commitUnknown || current.loading || !connectionReady.value) return
-  if (String(current.meta.engine || '').toLowerCase() !== 'innodb') {
+  // SQLite 的插入本身就在事务里，不要求 InnoDB
+  if (!isSqlite.value && String(current.meta.engine || '').toLowerCase() !== 'innodb') {
     push('数据导入仅支持 InnoDB 引擎，以保证失败时整体回滚', 'warning')
     return
   }
@@ -661,11 +668,10 @@ watch(() => tab.value?.view, view => {
         <span>清空</span>
       </button>
       <button
-        v-if="!isSqlite"
         class="tool-btn"
         type="button"
-        :title="tab.meta?.type === 'table' && String(tab.meta.engine || '').toLowerCase() !== 'innodb' ? '数据导入仅支持 InnoDB 引擎' : '从 CSV / Excel / JSON 文件导入数据'"
-        :disabled="!tab.meta || tab.meta.type !== 'table' || tab.loading || tab.committing || tab.commitUnknown || draftCount > 0 || !connectionReady || exporting || String(tab.meta.engine || '').toLowerCase() !== 'innodb'"
+        :title="importBlockedReason || '从 CSV / Excel / JSON 文件导入数据'"
+        :disabled="!tab.meta || tab.meta.type !== 'table' || tab.loading || tab.committing || tab.commitUnknown || draftCount > 0 || !connectionReady || exporting || Boolean(importBlockedReason)"
         @click="openImport"
       >
         <Upload :size="12" :stroke-width="1.8" />
