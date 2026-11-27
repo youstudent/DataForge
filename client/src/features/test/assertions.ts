@@ -1,5 +1,6 @@
 /** 断言求值：纯函数，便于单测与界面直接复用 */
-import { readJsonPath, toVariableValue } from './extract'
+// 带扩展名导入：渲染层单测用 Node 原生 TS 直接跑该模块，Node ESM 不做扩展名补全
+import { readJsonPath, toVariableValue } from './extract.ts'
 import type { ApiResponse, AssertionOperator } from './request'
 import type { AssertionRow } from './requests'
 
