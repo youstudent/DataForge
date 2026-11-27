@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Copy, Search, Square, X } from 'lucide-vue-next'
 import { ref } from 'vue'
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { useToast } from '@/composables/useToast'
 import { exportCancel, exportChunk, exportEnd, exportStart, hasDesktopExport, type ExportFormat } from './db'
 import ExportMenu from './ExportMenu.vue'
@@ -29,6 +29,30 @@ const isStructure = computed(() => Boolean(workspace.activeTableTab && workspace
 
 /** 结果区关键字过滤：只作用于原始查询结果（分页浏览由服务端查询控制） */
 const keyword = ref('')
+/** 实际参与过滤的关键字：输入后防抖，避免大结果集每次按键都全表扫描 */
+const activeKeyword = ref('')
+let keywordTimer: ReturnType<typeof setTimeout> | null = null
+const SEARCH_DEBOUNCE = 180
+
+function scheduleSearch() {
+  if (keywordTimer) clearTimeout(keywordTimer)
+  keywordTimer = setTimeout(() => {
+    keywordTimer = null
+    activeKeyword.value = keyword.value.trim()
+  }, SEARCH_DEBOUNCE)
+}
+
+function clearKeyword() {
+  if (keywordTimer) clearTimeout(keywordTimer)
+  keywordTimer = null
+  keyword.value = ''
+  activeKeyword.value = ''
+}
+
+onBeforeUnmount(() => {
+  if (keywordTimer) clearTimeout(keywordTimer)
+})
+
 const searchable = computed(() => Boolean(
   workspace.rawResult
   && workspace.resultTab === 'result'
@@ -38,7 +62,7 @@ const searchable = computed(() => Boolean(
 const filteredResult = computed<RawResult | null>(() => {
   const raw = workspace.rawResult
   if (!raw || !searchable.value) return raw
-  const needle = keyword.value.trim().toLowerCase()
+  const needle = activeKeyword.value
   if (!needle) return raw
   return {
     ...raw,
@@ -223,15 +247,15 @@ async function copyResult() {
       <div class="result-meta">
         <span v-if="searchable" class="result-search">
           <Search :size="11" :stroke-width="1.8" />
-          <input v-model="keyword" type="text" placeholder="搜索结果" aria-label="搜索结果" />
-          <span v-if="keyword.trim()" class="result-search-count">{{ matchedRows }}</span>
+          <input v-model="keyword" type="text" placeholder="搜索结果" aria-label="搜索结果" @input="scheduleSearch" />
+          <span v-if="activeKeyword" class="result-search-count">{{ matchedRows }}</span>
           <button
             v-if="keyword"
             class="result-search-clear"
             type="button"
             title="清除搜索"
             aria-label="清除搜索"
-            @click="keyword = ''"
+            @click="clearKeyword"
           >
             <X :size="11" :stroke-width="2" />
           </button>
@@ -276,7 +300,7 @@ async function copyResult() {
             :selected-index="workspace.rawSelectedIndex"
             :sortable="Boolean(workspace.activeTableTab)"
             :sort="workspace.activeTableTab?.orderBy ?? null"
-            :keyword="keyword"
+            :keyword="activeKeyword"
             @select="workspace.selectRawRow"
             @sort="workspace.sortTable"
           />
@@ -296,7 +320,7 @@ async function copyResult() {
       <div class="grid-footer-divider" />
       <div class="grid-footer">
         <span class="pagination-info">
-          <template v-if="keyword.trim() && searchable">
+          <template v-if="activeKeyword && searchable">
             匹配 {{ matchedRows.toLocaleString('en-US') }} / {{ workspace.totalRows.toLocaleString('en-US') }} 行
           </template>
           <template v-else>

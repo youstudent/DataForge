@@ -67,6 +67,9 @@ jobs:
       - name: 单元测试 + 真实数据库用例
         run: npm test
 
+      - name: 渲染层纯逻辑单测
+        run: npm run test:renderer
+
       - name: 构建渲染层
         run: npx vite build
 

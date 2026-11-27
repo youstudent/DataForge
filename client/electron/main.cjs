@@ -154,13 +154,14 @@ function createTask(event, channel, requestId) {
   const taskId = String(requestId || '').trim()
     || 'task-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
   const sender = event.sender
-  const state = { cancelled: false, cancel: null }
+  const state = { cancelled: false, cancels: [] }
   tasks.set(taskId, state)
   return {
     taskId,
     signal: state,
+    /** 允许叠加多个取消动作（例如驱动层终止查询 + 导出层删除半截文件），逐个执行 */
     setCancel(fn) {
-      state.cancel = typeof fn === 'function' ? fn : null
+      if (typeof fn === 'function' && !state.cancels.includes(fn)) state.cancels.push(fn)
     },
     progress(payload) {
       if (sender.isDestroyed()) return
@@ -180,11 +181,11 @@ function cancelTask(taskId) {
   const state = tasks.get(String(taskId || ''))
   if (!state) return { ok: false, error: '任务已结束' }
   state.cancelled = true
-  if (typeof state.cancel === 'function') {
+  for (const cancel of state.cancels) {
     try {
-      state.cancel()
+      cancel()
     } catch {
-      /* 取消动作本身失败时，任务会在下一批次自行退出 */
+      /* 单个取消动作失败不影响其余清理，任务会在下一批次自行退出 */
     }
   }
   return { ok: true }

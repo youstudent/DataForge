@@ -25,11 +25,12 @@
     "electron:build:linux": "npm run build && electron-builder --linux --publish never",
     "electron:build:dir": "npm run build && electron-builder --dir",
     "test": "node --test \"test/**/*.test.cjs\"",
+    "test:renderer": "node --test \"src/**/*.test.ts\"",
     "test:mysql": "node scripts/test-mysql.mjs",
     "verify:electron": "electron scripts/verify-electron.cjs",
     "check:fuses": "node scripts/check-packaged-fuses.cjs",
     "audit:deps": "npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org",
-    "verify": "npm run lint && npm run typecheck && npm test"
+    "verify": "npm run lint && npm run typecheck && npm test && npm run test:renderer"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",

@@ -144,7 +144,7 @@
 
 ### 交付质量
 
-- ✅ 单元测试 184 个（1 个按环境跳过；DDL 生成/ALTER 差异/SQL 守卫/CSV 转义与令牌/Excel 与 JSON 导入转换/known_hosts 解析与删除匹配/导入语句构造/出站策略/证书策略/连接导入归一化/服务器概览解析/审计脱敏与查询/终端行缓冲/凭据绑定/路径白名单/落盘加密/应用地址判断/AI 隐私规则/afterPack 路径与 fuse 选择/三种导出格式/多环境存储归一化）
+- ✅ 单元测试 184 个主进程用例（1 个按环境跳过；DDL 生成/ALTER 差异/SQL 守卫/CSV 转义与令牌/Excel 与 JSON 导入转换/known_hosts 解析与删除匹配/导入语句构造/出站策略/证书策略/连接导入归一化/服务器概览解析/审计脱敏与查询/终端行缓冲/凭据绑定/路径白名单/落盘加密/应用地址判断/AI 隐私规则/afterPack 路径与 fuse 选择/三种导出格式/多环境存储归一化）+ 9 个渲染层用例（SQL 语句切分、光标定位、高风险识别、建库语句转义）
 - ✅ 真实 MySQL 集成测试 12 项（设计令牌、系统库保护、只读事务、三种导入冲突策略）
 - ✅ `npm run verify:electron`：Electron 内 80 项自检（证书策略、私钥加密迁移、重定向拦截、凭据绑定、路径白名单、凭据密文落盘与明文迁移、AI 会话加密与迁移、隐私设置归一化、三种导出格式真实落盘与取消清理、多环境加密落盘与激活回退等）
 - ✅ `npm run check:fuses`：打包产物的 fuse 逐项校验（Windows 含 asar 完整性校验）
@@ -239,7 +239,7 @@ AI 分享 / AI 模板 / AI Skills / AI 附件 / 抓包 AI 分析 / 压测 AI 建
 
 - Electron 对 `safeStorage` 同步 API（isEncryptionAvailable / encryptString / decryptString）报弃用警告，升级大版本前需改异步。
 - ~~`npm audit` 无法本地执行~~：npmmirror 没有实现 `/-/npm/v1/security/advisories/bulk`，改用 `--registry=https://registry.npmjs.org` 即可（`audit:deps` 与 `ci.yml` 已统一）；结论是生产依赖 0 漏洞、dev 侧 6 个 moderate 在构建链。
-- 渲染层 TS 逻辑（sql.ts 语句切分、completion.ts 补全）无单测：`node --test` 跑不了 TS，引入 vitest 需要能装包的网络。
+- 渲染层单测刚起步：Node 24 原生支持 TS，用 `node --test "src/**/*.test.ts"`（`npm run test:renderer`）先覆盖 `sql.ts` 的语句切分与高风险识别；组件层与 completion.ts 仍无单测，后续可评估 Vitest + @vue/test-utils（需要能装包的网络）。
 - 运维私钥 / SQLite 文件现在走「原生对话框授权」白名单（`path-grants.json`），但白名单是**持久化**的：从别处导入的连接带着 `keyPath` 时，首次连接会要求重新选一次私钥。若要更严格，可改成按会话授权。
 - 连接密码与目标主机绑定后，**改了 host/port/user 就必须重输密码**（这是设计取舍，不是 bug）；升级前保存的密码会提示重新输入一次。
 - 操作审计的命令来源是主进程行缓冲：交互式全屏程序（vim / top）里的按键同样会被缓冲成行记录，审计只承诺「回放人工输入」，不等价于 shell 语义。密码提示符（`Password:` / `[sudo] password for x:`）之后的一行会整行隐藏，但**非提示符形态的自定义输入**（例如脚本自己 `read` 的变量）仍会被记录。审计库本身是本机明文 SQLite（未加密），需在隐私说明中写清。
