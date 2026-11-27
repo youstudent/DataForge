@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <title>确认操作</title>
+    <style>
+      /*
+       * 与渲染进程里的 ConfirmDialog（终端危险命令确认）保持同一套视觉：
+       * 同样的圆角、字号比例（--fs-scale）、图标底色、detail 代码块与底部按钮。
+       * 这里不能引用主样式表，因此把用到的 token 原样复制过来。
+       */
+      :root {
+        --bg: #ffffff;
+        --bg-subtle: #fafafa;
+        --border: #e4e4e7;
+        --border-soft: #ebebef;
+        --border-strong: #d4d4d8;
+        --text: #18181b;
+        --text-body: #3f3f46;
+        --text-muted: #71717a;
+        --text-faint: #a1a1aa;
+        --chip: #f0f0f2;
+        --accent: #7c3aed;
+        --accent-wash: color-mix(in srgb, var(--accent) 6%, var(--bg));
+        --accent-text: #f5f3ff;
+        --danger: #dc2626;
+        --danger-hover: #b91c1c;
+        --fs-scale: 1.18;
+        --sans: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      }
+      html[data-theme='dark'] {
+        --bg: #131316;
+        --bg-subtle: #191920;
+        --border: #2a2a32;
+        --border-soft: #25252c;
+        --border-strong: #3b3b45;
+        --text: #f4f4f5;
+        --text-body: #d4d4d8;
+        --text-muted: #8f8f98;
+        --text-faint: #6f6f78;
+        --chip: #26262e;
+        --accent: #8b5cf6;
+        --accent-wash: color-mix(in srgb, var(--accent) 16%, #16161a);
+        --accent-text: #f5f3ff;
+      }
+
+      * { box-sizing: border-box; }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: transparent;
+        font-family: var(--sans);
+        /* 应用里的 Tailwind base 给 html 设了 1.5，标题行高依赖它 */
+        line-height: 1.5;
+        color: var(--text);
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+
+      /* 窗口留出内边距，卡片投影才不会被窗口边界裁掉 */
+      body {
+        display: flex;
+        align-items: flex-start;
+        padding: 40px;
+      }
+
+      .confirm {
+        position: relative;
+        width: 100%;
+        max-height: 100%;
+        padding: 20px 20px 16px;
+        overflow: auto;
+        outline: none;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--bg);
+        /* 只在留白范围内投影：窗口是透明的，阴影超出边界会被裁成灰色方块 */
+        box-shadow: 0 12px 28px rgb(15 15 23 / 26%), 0 2px 6px rgb(15 15 23 / 10%);
+      }
+
+      .confirm-close {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        display: grid;
+        place-items: center;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--text-faint);
+        cursor: pointer;
+      }
+      .confirm-close:hover { background: var(--chip); color: var(--text-body); }
+
+      .confirm-head { display: flex; gap: 12px; padding-right: 20px; }
+
+      .confirm-icon {
+        display: grid;
+        flex: 0 0 30px;
+        place-items: center;
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        background: var(--chip);
+        color: var(--text-muted);
+      }
+      /* 图标由色调类控制显隐：SVG 元素不支持 hidden 属性切换 */
+      .confirm-icon svg { display: none; }
+      .confirm-icon.is-danger { background: color-mix(in srgb, var(--danger) 12%, var(--bg)); color: var(--danger); }
+      .confirm-icon.is-danger #icon-danger { display: block; }
+      .confirm-icon.is-info #icon-info { display: block; }
+      .confirm-icon.is-info { background: var(--accent-wash); color: var(--accent); }
+      html[data-theme='dark'] .confirm-icon.is-danger { background: color-mix(in srgb, var(--danger) 18%, #16161a); }
+
+      .confirm-text { min-width: 0; }
+      .confirm-text h2 {
+        margin: 0;
+        font-size: calc(13.5px * var(--fs-scale));
+        font-weight: 600;
+        color: var(--text);
+      }
+      .confirm-text p {
+        margin: 5px 0 0;
+        font-size: calc(11.5px * var(--fs-scale));
+        line-height: 1.55;
+        color: var(--text-muted);
+        word-break: break-word;
+        user-select: text;
+      }
+
+      .confirm-detail {
+        max-height: 240px;
+        margin: 14px 0 0;
+        padding: 11px 12px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg-subtle);
+        font-family: var(--mono);
+        font-size: calc(10.5px * var(--fs-scale));
+        line-height: 1.6;
+        color: var(--text-body);
+        white-space: pre-wrap;
+        word-break: break-all;
+        user-select: text;
+      }
+      .confirm-detail:empty { display: none; }
+
+      .confirm-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border-soft);
+      }
+
+      .dlg-btn {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        height: 32px;
+        padding: 0 14px;
+        border: 1px solid var(--border-strong);
+        border-radius: 6px;
+        background: var(--bg);
+        font-family: inherit;
+        font-size: calc(11.5px * var(--fs-scale));
+        font-weight: 500;
+        color: var(--text-body);
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .dlg-btn:hover { background: var(--bg-subtle); }
+      .dlg-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .dlg-btn.is-danger {
+        padding: 0 16px;
+        border-color: transparent;
+        background: var(--danger);
+        font-weight: 600;
+        color: #fff;
+      }
+      .dlg-btn.is-danger:hover { background: var(--danger-hover); }
+      .dlg-btn.is-primary {
+        padding: 0 16px;
+        border-color: transparent;
+        background: var(--accent);
+        font-weight: 600;
+        color: var(--accent-text);
+      }
+      .dlg-btn.is-primary:hover { background: color-mix(in srgb, var(--accent) 88%, #000); }
+    </style>
+  </head>
+  <body>
+    <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="title" tabindex="-1">
+      <button class="confirm-close" id="close" type="button" title="关闭" aria-label="关闭">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18" />
+          <path d="m6 6 12 12" />
+        </svg>
+      </button>
+
+      <div class="confirm-head">
+        <span class="confirm-icon is-danger" id="icon">
+          <svg id="icon-danger" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" />
+            <path d="M12 9v4" />
+            <path d="M12 17h.01" />
+          </svg>
+          <svg id="icon-info" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10" />
+            <path d="M12 16v-4" />
+            <path d="M12 8h.01" />
+          </svg>
+        </span>
+        <div class="confirm-text">
+          <h2 id="title">确认操作</h2>
+          <p id="message"></p>
+        </div>
+      </div>
+
+      <pre class="confirm-detail" id="detail"></pre>
+
+      <div class="confirm-actions">
+        <button class="dlg-btn" id="cancel" type="button">取消</button>
+        <button class="dlg-btn is-danger" id="ok" type="button">继续</button>
+      </div>
+    </div>
+
+    <script>
+      const $ = id => document.getElementById(id)
+      let settled = false
+
+      function finish(choice) {
+        if (settled) return
+        settled = true
+        window.confirmBridge.resolve(choice)
+      }
+
+      window.confirmBridge.onInit(data => {
+        const accent = data.tone === 'accent'
+        const root = document.documentElement
+        root.dataset.theme = data.theme === 'dark' ? 'dark' : 'light'
+
+        // 跟随设置页：自定义强调色与界面字号（默认 13px → 1.18 倍）
+        if (/^#[0-9a-f]{3,8}$/i.test(String(data.accent || ''))) {
+          root.style.setProperty('--accent', data.accent)
+        }
+        const scale = Number(data.fontScale)
+        if (Number.isFinite(scale) && scale >= 0.8 && scale <= 2) {
+          root.style.setProperty('--fs-scale', scale.toFixed(3))
+        }
+
+        $('title').textContent = data.title || '确认操作'
+        $('message').textContent = data.message || ''
+        $('detail').textContent = data.detail || ''
+
+        // 图标与按钮色调跟随风险等级：删除类用危险红，安装证书/改系统设置用强调色
+        $('icon').className = accent ? 'confirm-icon is-info' : 'confirm-icon is-danger'
+
+        $('ok').textContent = data.confirmLabel || '继续'
+        $('ok').className = accent ? 'dlg-btn is-primary' : 'dlg-btn is-danger'
+
+        // 焦点给卡片本身，避免打开时按钮上出现醒目的焦点环；Tab 仍可切到按钮
+        document.querySelector('.confirm').focus()
+        requestAnimationFrame(() => requestAnimationFrame(reportHeight))
+        // 字体加载完成后行高可能变化（尤其自定义字号），再上报一次
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(() => requestAnimationFrame(reportHeight)).catch(() => {})
+        }
+      })
+
+      /**
+       * 上报卡片高度。
+       * 用 scrollHeight 而不是 getBoundingClientRect：后者会被窗口高度限制，
+       * 会出现「窗口变大 → 卡片变高 → 再变大」的反馈循环。
+       */
+      function reportHeight() {
+        const card = document.querySelector('.confirm')
+        const height = Math.min(card.scrollHeight + 2, 520)
+        window.confirmBridge.resize(height)
+      }
+
+      // 点击卡片外的留白等同于点遮罩，按取消处理（与应用内确认框一致）
+      document.addEventListener('mousedown', event => {
+        if (event.target === document.body) finish(false)
+      })
+
+      $('cancel').addEventListener('click', () => finish(false))
+      $('close').addEventListener('click', () => finish(false))
+      $('ok').addEventListener('click', () => finish(true))
+
+      document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          finish(false)
+        }
+      })
+    </script>
+  </body>
+</html>

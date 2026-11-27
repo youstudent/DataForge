@@ -1,0 +1,10 @@
+# 统一换行，避免 Windows 上产生无意义的整文件差异
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.woff binary
+*.woff2 binary
+*.exe binary

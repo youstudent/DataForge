@@ -1,0 +1,70 @@
+name: Build desktop packages
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: Windows
+            platform: win
+          - os: macos-latest
+            label: macOS
+            platform: mac
+          - os: ubuntu-latest
+            label: Linux
+            platform: linux
+    env:
+      # 本工作流生成未签名开发包；发布前需配置对应平台的签名和公证凭据
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Install dependencies
+        working-directory: client
+        run: npm ci --no-audit --no-fund
+
+      - name: Build renderer
+        working-directory: client
+        run: npm run build
+
+      - name: Package
+        working-directory: client
+        run: npx electron-builder --${{ matrix.platform }} --publish never
+
+      - name: 校验产物的 Electron fuses
+        # fuse 没关不会报错，只会悄悄留下 ELECTRON_RUN_AS_NODE / --inspect 这类后门
+        working-directory: client
+        run: node scripts/check-packaged-fuses.cjs
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dataforge-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            client/release/*.exe
+            client/release/*.dmg
+            client/release/*.zip
+            client/release/*.AppImage
+            client/release/*.deb
+            client/release/*.blockmap

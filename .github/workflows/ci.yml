@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 类型检查 / 单元测试 / 构建 / 依赖审计
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: client
+
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+
+    env:
+      # 打开真实数据库用例（test/mysql.integration.test.cjs）
+      DATAFORGE_TEST_MYSQL: '1'
+      DATAFORGE_TEST_MYSQL_HOST: 127.0.0.1
+      DATAFORGE_TEST_MYSQL_PORT: '3306'
+      DATAFORGE_TEST_MYSQL_USER: root
+      DATAFORGE_TEST_MYSQL_PASSWORD: root
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci --no-audit --no-fund
+
+      - name: 类型检查
+        run: npm run typecheck
+
+      - name: 单元测试 + 真实数据库用例
+        run: npm test
+
+      - name: 构建渲染层
+        run: npx vite build
+
+      - name: 依赖安全审计（生产依赖，高危即失败）
+        # 显式指定官方源：本地/镜像源可能没有 audit 接口
+        run: npm audit --omit=dev --audit-level=high --registry=https://registry.npmjs.org
