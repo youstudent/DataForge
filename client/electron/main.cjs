@@ -22,6 +22,16 @@ const APP_ID = 'com.mysqlworkbench.client'
 /** E2E 冒烟模式：沿用生产加载路径（自定义协议 + dist），但使用独立的临时 userData */
 const IS_SMOKE = process.env.DATAFORGE_SMOKE === '1'
 if (IS_SMOKE) app.setPath('userData', path.join(os.tmpdir(), `dataforge-smoke-${process.pid}`))
+
+/**
+ * 单实例：关闭窗口只是最小化到托盘，再次启动不应再开一个进程共用缓存目录
+ * （多实例会让 Chromium 报 "Unable to move the cache: 拒绝访问" 并各自抢缓存）。
+ * 冒烟模式使用独立 userData，跳过锁，避免被正在运行的开发实例拦住。
+ */
+if (!IS_SMOKE && !app.requestSingleInstanceLock()) {
+  app.quit()
+  return
+}
 /** 打包版只加载应用自身页面：自定义协议比 file:// 更容易做精确校验 */
 const { APP_SCHEME, APP_HOST, APP_ENTRY, DEV_URL } = appUrls
 /** 主进程确认窗口的本地页面地址：全局导航拦截要放行它自己 */
@@ -214,6 +224,16 @@ function showWindow() {
   mainWindow.show()
   mainWindow.focus()
 }
+
+/** 第二个实例启动时把已有窗口唤到前台，而不是再开一个窗口 */
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  showWindow()
+})
 
 function createTray() {
   if (tray) return
