@@ -164,9 +164,9 @@ async function verifyHttp() {
   }
 }
 
-function verifyCertificate() {
+async function verifyCertificate() {
   const mitm = require('../electron/mitm.cjs')
-  const info = mitm.info()
+  const info = await mitm.info()
   const days = Math.round((new Date(info.notAfter).getTime() - Date.now()) / 86400000)
 
   check('根证书有效期不超过 2 年', days > 700 && days <= 740, { days, caYears: info.caYears })
@@ -179,16 +179,16 @@ function verifyCertificate() {
   check('磁盘私钥为加密信封', parsed.encrypted === true && !/BEGIN RSA/.test(stored))
 
   // 模拟旧版本留下的明文私钥：重新加载模块后应自动迁移
-  const plainPem = safeStorage.decryptString(Buffer.from(parsed.key, 'base64'))
+  const plainPem = (await safeStorage.decryptStringAsync(Buffer.from(parsed.key, 'base64'))).result
   fs.writeFileSync(keyFile, plainPem, 'utf8')
   const modulePath = require.resolve('../electron/mitm.cjs')
   delete require.cache[modulePath]
   const reloaded = require('../electron/mitm.cjs')
-  const migrated = reloaded.info()
+  const migrated = await reloaded.info()
   check('明文私钥迁移为加密存储', JSON.parse(fs.readFileSync(keyFile, 'utf8')).encrypted === true)
   check('迁移后指纹不变', migrated.fingerprint === info.fingerprint)
 
-  const regenerated = reloaded.regenerate()
+  const regenerated = await reloaded.regenerate()
   check('重新生成后指纹变化', regenerated.fingerprint !== info.fingerprint)
   const newDays = Math.round((new Date(regenerated.notAfter).getTime() - Date.now()) / 86400000)
   check('重新生成后仍为 2 年', newDays > 700 && newDays <= 740, { newDays })
@@ -197,7 +197,7 @@ function verifyCertificate() {
   check('上游证书校验默认开启', capture.info().verifyUpstream === true)
 }
 
-function verifyApiStore() {
+async function verifyApiStore() {
   const apiStore = require('../electron/api-store.cjs')
   const sample = {
     version: 2,
@@ -210,52 +210,52 @@ function verifyApiStore() {
     }],
   }
 
-  const saved = apiStore.saveStore(sample)
+  const saved = await apiStore.saveStore(sample)
   check('接口数据写入用户目录', saved.ok === true, saved.path)
 
-  const loaded = apiStore.loadStore()
+  const loaded = await apiStore.loadStore()
   check('接口数据回读一致',
     Boolean(loaded)
     && loaded.items.length === 1
     && loaded.folders.length === 1
     && loaded.items[0].folderId === 'f1')
 
-  const empty = apiStore.saveStore({ version: 2, folders: [], items: [] })
+  const empty = await apiStore.saveStore({ version: 2, folders: [], items: [] })
   check('允许保存空列表', empty.ok === true)
 
-  const bad = apiStore.saveStore({ foo: 'bar' })
+  const bad = await apiStore.saveStore({ foo: 'bar' })
   check('拒绝非法数据写入', bad.ok === false, bad.error)
 }
 
-function verifyApiGlobals() {
+async function verifyApiGlobals() {
   const apiGlobals = require('../electron/api-globals.cjs')
 
-  const saved = apiGlobals.saveStore({
+  const saved = await apiGlobals.saveStore({
     version: 1,
     headers: [{ enabled: true, key: 'X-Global', value: 'yes', desc: '公共头' }],
     variables: [{ enabled: true, key: 'baseUrl', value: 'https://example.com', desc: '' }],
   })
   check('公共配置写入用户目录', saved.ok === true, saved.path)
 
-  const loaded = apiGlobals.loadStore()
+  const loaded = await apiGlobals.loadStore()
   check('公共配置回读一致',
     Boolean(loaded)
     && loaded.headers.length === 1
     && loaded.variables.length === 1
     && loaded.variables[0].key === 'baseUrl')
 
-  const blank = apiGlobals.saveStore({
+  const blank = await apiGlobals.saveStore({
     version: 1,
     headers: [{ enabled: true, key: '', value: '', desc: '' }],
     variables: [],
   })
-  check('公共配置丢弃空行', blank.ok === true && apiGlobals.loadStore().headers.length === 0)
+  check('公共配置丢弃空行', blank.ok === true && (await apiGlobals.loadStore()).headers.length === 0)
 
-  const bad = apiGlobals.saveStore({ headers: 'x' })
+  const bad = await apiGlobals.saveStore({ headers: 'x' })
   check('拒绝非法公共配置', bad.ok === false, bad.error)
 
   // 多环境：落盘加密、回读还原、非法 id 丢弃、激活 id 回退
-  const envSaved = apiGlobals.saveStore({
+  const envSaved = await apiGlobals.saveStore({
     version: 2,
     headers: [],
     variables: [{ enabled: true, key: 'baseUrl', value: 'https://dev.example.com', desc: '' }],
@@ -267,7 +267,7 @@ function verifyApiGlobals() {
     activeEnvironmentId: 'env-prod',
   })
   check('环境配置写入', envSaved.ok === true, envSaved.error)
-  const envLoaded = apiGlobals.loadStore()
+  const envLoaded = await apiGlobals.loadStore()
   const prod = envLoaded && envLoaded.environments.find(env => env.id === 'env-prod')
   check('环境变量不以明文落盘', !fs.readFileSync(apiGlobals.filePath(), 'utf8').includes('prod-secret-token'))
   check('环境变量可原样还原', Boolean(prod) && prod.variables[0].value === 'prod-secret-token')
@@ -277,18 +277,18 @@ function verifyApiGlobals() {
     && envLoaded.variables[0].value === 'https://dev.example.com'
     && prod.variables[0].key === 'token')
 
-  const badActive = apiGlobals.saveStore({
+  const badActive = await apiGlobals.saveStore({
     version: 2,
     headers: [],
     variables: [],
     environments: [{ id: 'env-a', name: 'a', variables: [] }],
     activeEnvironmentId: 'env-zzz',
   })
-  check('激活环境失效时按未使用处理', badActive.ok === true && apiGlobals.loadStore().activeEnvironmentId === '')
+  check('激活环境失效时按未使用处理', badActive.ok === true && (await apiGlobals.loadStore()).activeEnvironmentId === '')
 }
 
 /** 本轮安全加固的真机回归：这些逻辑依赖 safeStorage / userData，只能在 Electron 里验 */
-function verifySecurity() {
+async function verifySecurity() {
   const secretBox = require('../electron/secret-box.cjs')
   const credentials = require('../electron/credentials.cjs')
   const pathGrants = require('../electron/path-grants.cjs')
@@ -298,41 +298,41 @@ function verifySecurity() {
   const ai = require('../electron/ai.cjs')
   const { DatabaseSync } = require('node:sqlite')
 
-  const encrypted = safeStorage.isEncryptionAvailable()
+  const encrypted = await safeStorage.isAsyncEncryptionAvailable()
   check('系统凭据加密可用', encrypted === true)
 
   // 1. 凭据 ↔ 目标主机绑定
-  const savedBinding = credentials.save('conn-binding', 'db-pass', 'ssh-pass', undefined, {
+  const savedBinding = await credentials.save('conn-binding', 'db-pass', 'ssh-pass', undefined, {
     db: { host: 'db.internal', port: 3306, user: 'root' },
     ssh: { host: 'bastion.internal', port: 22, user: 'deploy' },
   })
   check('按目标保存凭据成功', savedBinding.ok === true, savedBinding.error)
 
-  const sameTarget = credentials.resolve('conn-binding', 'primary', { host: 'DB.internal', port: 3306, user: 'root' })
+  const sameTarget = await credentials.resolve('conn-binding', 'primary', { host: 'DB.internal', port: 3306, user: 'root' })
   check('目标一致时取回密码', sameTarget.ok === true && sameTarget.password === 'db-pass')
 
-  const stolen = credentials.resolve('conn-binding', 'primary', { host: 'evil.example.com', port: 3306, user: 'root' })
+  const stolen = await credentials.resolve('conn-binding', 'primary', { host: 'evil.example.com', port: 3306, user: 'root' })
   check('换主机后拒绝复用密码', stolen.ok === false && stolen.code === 'mismatch', stolen.code)
 
-  const otherPort = credentials.resolve('conn-binding', 'primary', { host: 'db.internal', port: 13306, user: 'root' })
+  const otherPort = await credentials.resolve('conn-binding', 'primary', { host: 'db.internal', port: 13306, user: 'root' })
   check('换端口后拒绝复用密码', otherPort.ok === false && otherPort.code === 'mismatch')
 
-  const tunnelPass = credentials.resolve('conn-binding', 'secondary', { host: 'bastion.internal', port: 22, user: 'deploy' })
+  const tunnelPass = await credentials.resolve('conn-binding', 'secondary', { host: 'bastion.internal', port: 22, user: 'deploy' })
   check('隧道密码按 ssh 目标取回', tunnelPass.ok === true && tunnelPass.password === 'ssh-pass')
-  const sshStolen = credentials.resolve('conn-binding', 'secondary', { host: 'other.internal', port: 22, user: 'deploy' })
+  const sshStolen = await credentials.resolve('conn-binding', 'secondary', { host: 'other.internal', port: 22, user: 'deploy' })
   check('SSH 密码同样受目标绑定', sshStolen.ok === false && sshStolen.code === 'mismatch')
 
-  const noTarget = credentials.save('conn-no-target', 'db-pass')
+  const noTarget = await credentials.save('conn-no-target', 'db-pass')
   check('缺少目标时拒绝保存密码', noTarget.ok === false, noTarget.error)
 
   // 运维模块的 SSH 登录密码存的是 password 槽 + 只有 ssh 目标（回归：曾因强制要求 db 目标而保存失败）
-  const savedOps = credentials.save('conn-ops', 'ops-login-pass', '', undefined, {
+  const savedOps = await credentials.save('conn-ops', 'ops-login-pass', '', undefined, {
     ssh: { host: 'ops.internal', port: 4560, user: 'root' },
   })
   check('运维密码（仅 ssh 目标）保存成功', savedOps.ok === true, savedOps.error)
-  const opsPass = credentials.resolve('conn-ops', 'primary', { host: 'ops.internal', port: 4560, user: 'root' })
+  const opsPass = await credentials.resolve('conn-ops', 'primary', { host: 'ops.internal', port: 4560, user: 'root' })
   check('运维密码可按目标取回', opsPass.ok === true && opsPass.password === 'ops-login-pass')
-  const opsStolen = credentials.resolve('conn-ops', 'primary', { host: 'evil.example.com', port: 22, user: 'root' })
+  const opsStolen = await credentials.resolve('conn-ops', 'primary', { host: 'evil.example.com', port: 22, user: 'root' })
   check('运维密码同样拒绝换主机复用', opsStolen.ok === false && opsStolen.code === 'mismatch')
 
   // 2. 路径白名单：只认对话框登记过的路径
@@ -345,7 +345,7 @@ function verifySecurity() {
   check('白名单落盘', fs.existsSync(path.join(app.getPath('userData'), 'path-grants.json')))
 
   // 3. 接口调试凭据：落盘是密文，回读是明文
-  apiStore.saveStore({
+  await apiStore.saveStore({
     version: 2,
     folders: [],
     items: [{
@@ -366,7 +366,7 @@ function verifySecurity() {
   const rawStore = fs.readFileSync(apiStore.filePath(), 'utf8')
   check('接口凭据不以明文落盘', !rawStore.includes('tok-123456') && !rawStore.includes('pw-123456'))
   check('认证字段落盘为密文', rawStore.includes('enc:v1:'))
-  const reopened = apiStore.loadStore()
+  const reopened = await apiStore.loadStore()
   const reopenedItem = reopened && reopened.items[0]
   check('接口凭据可原样还原',
     Boolean(reopenedItem) && reopenedItem.authToken === 'tok-123456' && reopenedItem.authPassword === 'pw-123456')
@@ -388,7 +388,7 @@ function verifySecurity() {
       headers: [{ enabled: true, key: 'Authorization', value: 'Bearer legacy-token-9', desc: '' }],
     }],
   }, null, 2), 'utf8')
-  const migratedStore = apiStore.loadStore()
+  const migratedStore = await apiStore.loadStore()
   const migratedRaw = fs.readFileSync(legacyStoreFile, 'utf8')
   check('历史明文接口凭据被就地加密', !migratedRaw.includes('legacy-token-9'))
   check('历史明文接口凭据仍可读取',
@@ -400,14 +400,14 @@ function verifySecurity() {
     headers: [{ enabled: true, key: 'Authorization', value: 'Bearer legacy-global-7', desc: '' }],
     variables: [{ enabled: true, key: 'access_token', value: 'legacy-global-7', desc: '' }],
   }, null, 2), 'utf8')
-  const migratedGlobals = apiGlobals.loadStore()
+  const migratedGlobals = await apiGlobals.loadStore()
   const migratedGlobalsRaw = fs.readFileSync(legacyGlobalsFile, 'utf8')
   check('历史明文公共配置被就地加密', !migratedGlobalsRaw.includes('legacy-global-7'))
   check('历史明文公共配置仍可读取',
     Boolean(migratedGlobals) && migratedGlobals.variables[0].value === 'legacy-global-7')
 
   // 4. AI 会话：落盘加密 + 历史明文行就地加密
-  sessions.save({
+  await sessions.save({
     id: 'session-1',
     title: '会话一',
     turns: [{ role: 'user', content: 'select * from users' }],
@@ -418,7 +418,7 @@ function verifySecurity() {
   const storedRow = reader.prepare('SELECT payload FROM sessions WHERE id = ?').get('session-1')
   reader.close()
   check('AI 会话内容不以明文落库', encrypted ? !storedRow.payload.includes('users') : true)
-  const reopenedSession = sessions.list()
+  const reopenedSession = await sessions.list()
   check('AI 会话可正常回读',
     reopenedSession.ok === true && reopenedSession.sessions[0].turns[0].content === 'select * from users')
   sessions.close()
@@ -433,7 +433,7 @@ function verifySecurity() {
     turns: [{ role: 'user', content: 'legacy-plain-sql' }],
   }))
   legacyWriter.close()
-  const migrated = sessions.list()
+  const migrated = await sessions.list()
   check('历史明文会话仍可读取', migrated.ok === true && migrated.sessions.some(item => item.id === 'session-legacy'))
   sessions.close()
   const verifier = new DatabaseSync(sessionFile)
@@ -442,14 +442,14 @@ function verifySecurity() {
   check('历史明文会话被就地加密', encrypted ? !legacyRow.payload.includes('legacy-plain-sql') : true)
 
   // 5. AI 隐私设置：默认开启脱敏，保存后归一化
-  check('AI 默认开启敏感字段脱敏', ai.getConfig().privacy.maskSensitive === true)
-  const savedPrivacy = ai.saveConfig({
+  check('AI 默认开启敏感字段脱敏', (await ai.getConfig()).privacy.maskSensitive === true)
+  const savedPrivacy = await ai.saveConfig({
     baseUrl: 'https://api.example.com/v1',
     model: 'test-model',
     privacy: { maskSensitive: false, blockedTables: [' Users ', 'users', 'demo.orders'] },
   })
   check('AI 隐私设置保存成功', savedPrivacy.ok === true, savedPrivacy.error)
-  const privacy = ai.getConfig().privacy
+  const privacy = (await ai.getConfig()).privacy
   check('隐私设置归一化后回读',
     privacy.maskSensitive === false
     && privacy.blockedTables.length === 2
@@ -516,11 +516,11 @@ async function verifyExport() {
 
 app.whenReady().then(async () => {
   try {
-    verifyCertificate()
+    await verifyCertificate()
     await verifyHttp()
-    verifyApiStore()
-    verifyApiGlobals()
-    verifySecurity()
+    await verifyApiStore()
+    await verifyApiGlobals()
+    await verifySecurity()
     await verifyExport()
   } catch (error) {
     check('自检过程未抛异常', false, error && error.message)

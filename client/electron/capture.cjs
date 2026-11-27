@@ -363,10 +363,17 @@ function info() {
   }
 }
 
-function start(senderWebContents, payload) {
+async function start(senderWebContents, payload) {
   sender = senderWebContents
   verifyUpstream = !(payload && payload.verifyUpstream === false)
-  if (server) return Promise.resolve({ ok: true, ...info() })
+  if (server) return { ok: true, ...info() }
+
+  // 根证书私钥是异步解密的：先加载好，后面同步的 TLS 回调才能直接签发站点证书
+  try {
+    await mitm.ensureCA()
+  } catch (error) {
+    return { ok: false, error: `根证书初始化失败：${(error && error.message) || '未知错误'}` }
+  }
 
   const requested = Number(payload && payload.port)
   const nextPort = Number.isInteger(requested) && requested >= 1024 && requested <= 65535

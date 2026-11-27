@@ -17,6 +17,7 @@ const SITE_VALID_DAYS = 365
 const KEY_FILE_VERSION = 2
 
 let ca = null
+let caLoading = null
 let siteKeys = null
 const contexts = new Map()
 
@@ -33,38 +34,42 @@ function caCertFile() {
 }
 
 /** safeStorage 在部分 Linux 环境不可用（无 keyring），此时降级为明文并在界面提示 */
-function keyEncryptionAvailable() {
+async function keyEncryptionAvailable() {
   try {
-    return Boolean(safeStorage && safeStorage.isEncryptionAvailable())
+    if (!safeStorage || typeof safeStorage.isAsyncEncryptionAvailable !== 'function') return false
+    return Boolean(await safeStorage.isAsyncEncryptionAvailable())
   } catch {
     return false
   }
 }
 
 /** 私钥落盘格式：默认用系统凭据加密，不可用时退化为明文 PEM */
-function packKey(pem) {
-  if (!keyEncryptionAvailable()) {
+async function packKey(pem) {
+  if (!(await keyEncryptionAvailable())) {
     return JSON.stringify({ version: KEY_FILE_VERSION, encrypted: false, key: pem })
   }
+  const encrypted = await safeStorage.encryptStringAsync(pem)
   return JSON.stringify({
     version: KEY_FILE_VERSION,
     encrypted: true,
-    key: safeStorage.encryptString(pem).toString('base64'),
+    key: encrypted.toString('base64'),
   })
 }
 
 /** 兼容旧版本的明文 PEM 文件，读取后由调用方重写为加密格式 */
-function unpackKey(text) {
+async function unpackKey(text) {
   const raw = String(text || '')
   if (raw.trim().startsWith('-----BEGIN')) return { pem: raw, legacyPlain: true }
   const data = JSON.parse(raw)
   if (!data || typeof data.key !== 'string') throw new Error('私钥文件格式不正确')
   if (!data.encrypted) return { pem: data.key, legacyPlain: false }
-  return { pem: safeStorage.decryptString(Buffer.from(data.key, 'base64')), legacyPlain: false }
+  const decrypted = await safeStorage.decryptStringAsync(Buffer.from(data.key, 'base64'))
+  return { pem: decrypted.result, legacyPlain: false }
 }
 
 function resetCaches() {
   ca = null
+  caLoading = null
   siteKeys = null
   contexts.clear()
 }
@@ -79,14 +84,28 @@ function fingerprintOf(cert) {
   return digest.match(/.{2}/g).join(':')
 }
 
-/** 读取或生成根证书（CA），持久化在用户数据目录 */
-function ensureCA() {
+/**
+ * 读取或生成根证书（CA），持久化在用户数据目录。
+ * Electron 45 起 safeStorage 只提供异步加解密，所以这里必须是异步的；
+ * 加载完成后缓存在内存里，TLS 回调等同步场景直接用 currentCA() 取。
+ */
+async function ensureCA() {
   if (ca) return ca
+  if (!caLoading) caLoading = loadOrCreateCA().finally(() => { caLoading = null })
+  return caLoading
+}
 
+/** 已加载的根证书；TLS 回调是同步的，调用前必须先 await ensureCA() */
+function currentCA() {
+  if (!ca) throw new Error('根证书尚未加载')
+  return ca
+}
+
+async function loadOrCreateCA() {
   fs.mkdirSync(certDir(), { recursive: true })
   try {
     if (fs.existsSync(caKeyFile()) && fs.existsSync(caCertFile())) {
-      const stored = unpackKey(fs.readFileSync(caKeyFile(), 'utf8'))
+      const stored = await unpackKey(fs.readFileSync(caKeyFile(), 'utf8'))
       const certPem = fs.readFileSync(caCertFile(), 'utf8')
       ca = {
         keyPem: stored.pem,
@@ -95,9 +114,9 @@ function ensureCA() {
         cert: forge.pki.certificateFromPem(certPem),
       }
       // 旧版本的明文私钥顺手迁移成加密存储
-      if (stored.legacyPlain && keyEncryptionAvailable()) {
+      if (stored.legacyPlain && (await keyEncryptionAvailable())) {
         try {
-          fs.writeFileSync(caKeyFile(), packKey(stored.pem), 'utf8')
+          fs.writeFileSync(caKeyFile(), await packKey(stored.pem), 'utf8')
         } catch {
           /* 迁移失败不影响本次使用 */
         }
@@ -130,7 +149,7 @@ function ensureCA() {
 
   const keyPem = forge.pki.privateKeyToPem(keys.privateKey)
   const certPem = forge.pki.certificateToPem(cert)
-  fs.writeFileSync(caKeyFile(), packKey(keyPem), 'utf8')
+  fs.writeFileSync(caKeyFile(), await packKey(keyPem), 'utf8')
   fs.writeFileSync(caCertFile(), certPem, 'utf8')
 
   ca = { keyPem, certPem, key: keys.privateKey, cert }
@@ -145,7 +164,7 @@ function ensureSiteKeys() {
 
 /** 为指定域名（或 IP）签发站点证书，返回 { keyPem, certPem } */
 function issueCertificate(servername) {
-  const root = ensureCA()
+  const root = currentCA()
   const keys = ensureSiteKeys()
   const name = servername || 'localhost'
   const cert = forge.pki.createCertificate()
@@ -191,8 +210,8 @@ function defaultCertificate() {
 }
 
 /** 根证书信息（供前端展示） */
-function info() {
-  const root = ensureCA()
+async function info() {
+  const root = await ensureCA()
   const notAfter = root.cert.validity.notAfter
   const remainingDays = Math.max(0, Math.round((notAfter.getTime() - Date.now()) / 86400000))
   return {
@@ -202,27 +221,27 @@ function info() {
     fingerprint: fingerprintOf(root.cert),
     notAfter: notAfter.toISOString(),
     remainingDays,
-    keyProtected: keyEncryptionAvailable(),
+    keyProtected: await keyEncryptionAvailable(),
     // 旧版本签发的 10 年证书：提示用户重新生成
     legacyPolicy: remainingDays > (CA_VALID_YEARS + 1) * 365,
     caYears: CA_VALID_YEARS,
   }
 }
 
-function certificatePem() {
-  return ensureCA().certPem
+async function certificatePem() {
+  return (await ensureCA()).certPem
 }
 
-function certificatePath() {
-  ensureCA()
+async function certificatePath() {
+  await ensureCA()
   return caCertFile()
 }
 
 /** 安装根证书到当前用户的「受信任的根证书颁发机构」（Windows 会弹出系统确认框） */
-function install() {
-  ensureCA()
+async function install() {
+  await ensureCA()
   if (process.platform !== 'win32') {
-    return Promise.resolve({ ok: false, error: '自动安装仅支持 Windows，请手动导入根证书' })
+    return { ok: false, error: '自动安装仅支持 Windows，请手动导入根证书' }
   }
   return new Promise(resolve => {
     execFile(
@@ -259,20 +278,20 @@ function runCommand(command, args) {
 }
 
 /** 从系统信任区移除根证书（仅 Windows / macOS 支持自动卸载） */
-function uninstall() {
-  ensureCA()
+async function uninstall() {
+  await ensureCA()
   if (process.platform === 'win32') {
     return runCommand('certutil', ['-delstore', '-user', 'Root', CA_COMMON_NAME])
   }
   if (process.platform === 'darwin') {
     return runCommand('security', ['delete-certificate', '-c', CA_COMMON_NAME])
   }
-  return Promise.resolve({ ok: false, error: '当前平台请手动从系统信任库中删除该证书' })
+  return { ok: false, error: '当前平台请手动从系统信任库中删除该证书' }
 }
 
 /** 重新生成根证书：旧文件直接替换，系统里已安装的旧证书需要用户手动清理 */
-function regenerate() {
-  const before = info()
+async function regenerate() {
+  const before = await info()
   resetCaches()
   try {
     fs.rmSync(caKeyFile(), { force: true })
@@ -280,8 +299,8 @@ function regenerate() {
   } catch {
     /* 删除失败时 ensureCA 会继续使用旧文件 */
   }
-  ensureCA()
-  return { ok: true, oldFingerprint: before.fingerprint, ...info() }
+  await ensureCA()
+  return { ok: true, oldFingerprint: before.fingerprint, ...(await info()) }
 }
 
 module.exports = {

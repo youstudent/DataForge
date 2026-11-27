@@ -41,7 +41,7 @@ module.exports = function registerNetIpc(ctx) {
 
   handle('capture:cert-info', () => mitm.info())
   handle('capture:cert-install', async event => {
-    const info = mitm.info()
+    const info = await mitm.info()
     const ok = await confirmHighRisk(event, {
       title: '安装根证书',
       message: '将把 DataForge 抓包根证书安装到当前用户的受信任根证书颁发机构',
@@ -68,7 +68,7 @@ module.exports = function registerNetIpc(ctx) {
     const picked = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options)
     if (picked.canceled || !picked.filePath) return { ok: true, canceled: true }
     try {
-      fs.copyFileSync(mitm.certificatePath(), picked.filePath)
+      fs.copyFileSync(await mitm.certificatePath(), picked.filePath)
       return { ok: true, path: picked.filePath }
     } catch (error) {
       return { ok: false, error: error.message }
@@ -76,7 +76,7 @@ module.exports = function registerNetIpc(ctx) {
   })
 
   handle('capture:cert-uninstall', async event => {
-    const info = mitm.info()
+    const info = await mitm.info()
     const ok = await confirmHighRisk(event, {
       title: '卸载根证书',
       message: '将从当前用户的受信任根证书颁发机构中删除 DataForge 抓包根证书',
@@ -93,7 +93,7 @@ module.exports = function registerNetIpc(ctx) {
   })
 
   handle('capture:cert-regenerate', async event => {
-    const info = mitm.info()
+    const info = await mitm.info()
     const ok = await confirmHighRisk(event, {
       title: '重新生成根证书',
       message: '当前根证书有效期过长，将重新生成一张并替换本地文件',
