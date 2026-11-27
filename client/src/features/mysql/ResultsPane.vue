@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Copy, Square } from 'lucide-vue-next'
+import { Copy, Search, Square, X } from 'lucide-vue-next'
 import { ref } from 'vue'
 import { computed } from 'vue'
 import { useToast } from '@/composables/useToast'
@@ -26,6 +26,26 @@ const hasResult = computed(() => Boolean(
   && (workspace.rawResult.columns.length > 0 || workspace.rawResult.rows.length > 0),
 ))
 const isStructure = computed(() => Boolean(workspace.activeTableTab && workspace.activeTableTab.view === 'structure'))
+
+/** 结果区关键字过滤：只作用于原始查询结果（分页浏览由服务端查询控制） */
+const keyword = ref('')
+const searchable = computed(() => Boolean(
+  workspace.rawResult
+  && workspace.resultTab === 'result'
+  && !workspace.activeTableTab
+  && !isStructure.value,
+))
+const filteredResult = computed<RawResult | null>(() => {
+  const raw = workspace.rawResult
+  if (!raw || !searchable.value) return raw
+  const needle = keyword.value.trim().toLowerCase()
+  if (!needle) return raw
+  return {
+    ...raw,
+    rows: raw.rows.filter(row => row.some(cell => cell !== null && String(cell).toLowerCase().includes(needle))),
+  }
+})
+const matchedRows = computed(() => filteredResult.value?.rows.length ?? 0)
 
 const execution = computed(() => {
   if (workspace.activeTableTab?.loading) return '加载中…'
@@ -201,6 +221,21 @@ async function copyResult() {
         </div>
       </div>
       <div class="result-meta">
+        <span v-if="searchable" class="result-search">
+          <Search :size="11" :stroke-width="1.8" />
+          <input v-model="keyword" type="text" placeholder="搜索结果" aria-label="搜索结果" />
+          <span v-if="keyword.trim()" class="result-search-count">{{ matchedRows }}</span>
+          <button
+            v-if="keyword"
+            class="result-search-clear"
+            type="button"
+            title="清除搜索"
+            aria-label="清除搜索"
+            @click="keyword = ''"
+          >
+            <X :size="11" :stroke-width="2" />
+          </button>
+        </span>
         <span class="exec-meta">
           {{ exporting ? `导出中 ${exportProgress.toLocaleString('en-US')} / ${exportTotal.toLocaleString('en-US')}` : execution }}
         </span>
@@ -236,11 +271,12 @@ async function copyResult() {
         <template v-if="workspace.resultTab === 'result'">
           <TableDataGrid v-if="workspace.activeTableTab && workspace.rawResult" />
           <RawResultGrid
-            v-else-if="hasResult && workspace.rawResult"
-            :result="workspace.rawResult"
+            v-else-if="hasResult && filteredResult"
+            :result="filteredResult"
             :selected-index="workspace.rawSelectedIndex"
             :sortable="Boolean(workspace.activeTableTab)"
             :sort="workspace.activeTableTab?.orderBy ?? null"
+            :keyword="keyword"
             @select="workspace.selectRawRow"
             @sort="workspace.sortTable"
           />
@@ -260,8 +296,13 @@ async function copyResult() {
       <div class="grid-footer-divider" />
       <div class="grid-footer">
         <span class="pagination-info">
-          {{ workspace.totalRows }} 行
-          <template v-if="workspace.truncated"> · 已达上限</template>
+          <template v-if="keyword.trim() && searchable">
+            匹配 {{ matchedRows.toLocaleString('en-US') }} / {{ workspace.totalRows.toLocaleString('en-US') }} 行
+          </template>
+          <template v-else>
+            {{ workspace.totalRows }} 行
+            <template v-if="workspace.truncated"> · 已达上限</template>
+          </template>
         </span>
         <span v-if="workspace.rawResult" class="footer-hint">{{ workspace.columnCount }} 列 · {{ workspace.activeTableTab ? '分页浏览' : '虚拟滚动' }}</span>
       </div>

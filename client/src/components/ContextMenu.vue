@@ -23,19 +23,69 @@ function place() {
   top.value = Math.min(props.y, window.innerHeight - height - margin)
 }
 
+function menuButtons() {
+  return Array.from(panel.value?.querySelectorAll<HTMLButtonElement>('.ctx-item:not(:disabled)') ?? [])
+}
+
+/** 方向键在可用菜单项之间循环移动焦点 */
+function moveFocus(step: number) {
+  const list = menuButtons()
+  if (!list.length) return
+  const current = list.indexOf(document.activeElement as HTMLButtonElement)
+  const next = current === -1
+    ? (step > 0 ? 0 : list.length - 1)
+    : (current + step + list.length) % list.length
+  list[next].focus()
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.key === 'ArrowDown') {
+    event.preventDefault()
+    moveFocus(1)
+    return
+  }
+  if (event.key === 'ArrowUp') {
+    event.preventDefault()
+    moveFocus(-1)
+    return
+  }
+  if (event.key === 'Home') {
+    event.preventDefault()
+    menuButtons()[0]?.focus()
+    return
+  }
+  if (event.key === 'End') {
+    event.preventDefault()
+    const list = menuButtons()
+    list[list.length - 1]?.focus()
+    return
+  }
+  // Tab 保持焦点在菜单内，避免落到弹层背后的页面元素上
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    moveFocus(event.shiftKey ? -1 : 1)
+  }
+}
+
+async function focusFirst() {
+  await nextTick()
+  menuButtons()[0]?.focus()
+}
+
 watch(() => [props.open, props.x, props.y], async () => {
   if (!props.open) return
   left.value = props.x
   top.value = props.y
   await nextTick()
   place()
+  await focusFirst()
 })
 
 onMounted(() => {
   if (!props.open) return
   left.value = props.x
   top.value = props.y
-  void nextTick(place)
+  void nextTick(place).then(focusFirst)
 })
 
 function run(item: ContextItem) {
@@ -53,6 +103,7 @@ function run(item: ContextItem) {
       @mousedown.self="emit('close')"
       @contextmenu.prevent="emit('close')"
       @keydown.esc="emit('close')"
+      @keydown="onKeydown"
     >
       <div ref="panel" class="ctx-menu" role="menu" :style="{ left: left + 'px', top: top + 'px' }">
         <template v-for="item in items" :key="item.key">

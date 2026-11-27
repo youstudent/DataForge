@@ -10,7 +10,8 @@ const props = withDefaults(defineProps<{
   offset?: number
   sortable?: boolean
   sort?: Array<{ column: string; direction: 'asc' | 'desc' }> | null
-}>(), { offset: 0, sortable: false, sort: null })
+  keyword?: string
+}>(), { offset: 0, sortable: false, sort: null, keyword: '' })
 
 const emit = defineEmits<{ select: [index: number]; sort: [column: string] }>()
 
@@ -46,6 +47,26 @@ function sortIcon(column: DbColumn) {
 function onScroll(event: Event) {
   scrollTop.value = (event.target as HTMLElement).scrollTop
 }
+
+/** 把单元格文本按关键字切成普通片段与命中片段，供模板高亮 */
+const segmentsCache = computed(() => {
+  const needle = props.keyword.trim().toLowerCase()
+  return (value: string) => {
+    if (!needle) return [{ text: value, hit: false }]
+    const lower = value.toLowerCase()
+    const parts: Array<{ text: string; hit: boolean }> = []
+    let cursor = 0
+    while (cursor < value.length) {
+      const found = lower.indexOf(needle, cursor)
+      if (found === -1) break
+      if (found > cursor) parts.push({ text: value.slice(cursor, found), hit: false })
+      parts.push({ text: value.slice(found, found + needle.length), hit: true })
+      cursor = found + needle.length
+    }
+    if (cursor < value.length) parts.push({ text: value.slice(cursor), hit: false })
+    return parts
+  }
+})
 
 let observer: ResizeObserver | null = null
 
@@ -87,6 +108,7 @@ onBeforeUnmount(() => observer?.disconnect())
     </div>
 
     <div ref="viewport" class="vgrid-viewport" @scroll="onScroll">
+      <div v-if="!total && keyword.trim()" class="vgrid-empty">没有匹配“{{ keyword.trim() }}”的行</div>
       <div class="vgrid-canvas" :style="{ height: total * 32 + 'px' }">
         <div class="vgrid-window" :style="{ transform: `translateY(${start * 32}px)` }">
           <div
@@ -110,7 +132,12 @@ onBeforeUnmount(() => observer?.disconnect())
               role="cell"
             >
               <span v-if="row[columnIndex] === null" class="raw-null">NULL</span>
-              <span v-else class="raw-value" :class="{ 'is-num': isNumeric(column) }">{{ row[columnIndex] }}</span>
+              <span v-else class="raw-value" :class="{ 'is-num': isNumeric(column) }">
+                <template v-for="(part, partIndex) in segmentsCache(String(row[columnIndex]))" :key="partIndex">
+                  <mark v-if="part.hit" class="raw-hit">{{ part.text }}</mark>
+                  <template v-else>{{ part.text }}</template>
+                </template>
+              </span>
             </div>
           </div>
         </div>

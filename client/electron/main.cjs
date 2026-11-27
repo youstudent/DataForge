@@ -1,5 +1,5 @@
 const {
-  app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, session, shell,
+  app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, protocol, screen, session, shell,
 } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -266,10 +266,60 @@ function applySettings(next = {}) {
   }
 }
 
+/** 窗口大小/位置记忆文件，放在 userData 下，随应用卸载清理 */
+function windowStateFile() {
+  return path.join(app.getPath('userData'), 'window-state.json')
+}
+
+/**
+ * 读取上次的窗口状态：
+ * 显示器数量/分辨率变化后旧坐标可能整窗落在屏幕外，此时丢弃位置只保留尺寸。
+ */
+function loadWindowState() {
+  let saved
+  try {
+    saved = JSON.parse(fs.readFileSync(windowStateFile(), 'utf8'))
+  } catch {
+    return null
+  }
+  const bounds = saved && saved.bounds
+  if (!bounds || !Number.isFinite(bounds.width) || !Number.isFinite(bounds.height)) return null
+
+  const width = Math.max(Math.round(bounds.width), 960)
+  const height = Math.max(Math.round(bounds.height), 600)
+  const maximized = Boolean(saved.maximized)
+  const hasPosition = Number.isFinite(bounds.x) && Number.isFinite(bounds.y)
+  // 至少 80×40 的窗口区域落在某块屏幕的工作区内才算可见
+  const visible = hasPosition && screen.getAllDisplays().some(({ workArea }) => (
+    bounds.x + 80 < workArea.x + workArea.width
+    && bounds.x + width - 80 > workArea.x
+    && bounds.y + 40 < workArea.y + workArea.height
+    && bounds.y + height - 40 > workArea.y
+  ))
+  return visible
+    ? { x: Math.round(bounds.x), y: Math.round(bounds.y), width, height, maximized }
+    : { width, height, maximized }
+}
+
+function saveWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    // 最大化/最小化时保留还原后的尺寸，避免下次启动尺寸被拉满
+    const bounds = mainWindow.isMaximized() || mainWindow.isMinimized()
+      ? mainWindow.getNormalBounds()
+      : mainWindow.getBounds()
+    fs.writeFileSync(windowStateFile(), JSON.stringify({ bounds, maximized: mainWindow.isMaximized() }))
+  } catch {
+    /* 记忆窗口状态失败不影响退出流程 */
+  }
+}
+
 function createWindow() {
+  const saved = loadWindowState()
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: saved?.width ?? 1280,
+    height: saved?.height ?? 800,
+    ...(saved?.x === undefined ? {} : { x: saved.x, y: saved.y }),
     minWidth: 960,
     minHeight: 600,
     title: 'DataForge',
@@ -284,7 +334,11 @@ function createWindow() {
     },
   })
 
+  if (saved?.maximized) mainWindow.maximize()
+
   mainWindow.once('ready-to-show', () => mainWindow?.show())
+
+  mainWindow.on('close', () => saveWindowState())
 
   mainWindow.on('close', event => {
     if (!quitting && settings.trayEnabled && settings.minimizeToTray) {
