@@ -10,6 +10,10 @@ import {
   type DbTableCommitConflict, type DbTableFilter, type DbTableMeta, type DbTableOrder, type DbTableStructure, type TransactionAction,
 } from './db'
 import { openSqlFile, saveSqlFile } from './files'
+import {
+  MAX_HISTORY, clearLegacyConnections, persistTableViewState, readLegacyConnections, readStoredHistory, readStoredQueryTabs,
+  restoreTableViewState, sanitizeConnections, scheduleStoredQueryTabs, writeConnectionsFallback, writeStoredHistory,
+} from './persistence'
 import { redisStarter } from './redis'
 import { sourceMeta, supportedSources, type DataSourceId } from './sources'
 import { formatSql, sqliteStarter, starterSql, splitSqlStatements, type SqlStatement } from './sql'
@@ -216,12 +220,6 @@ export interface RunOutcome {
   conflicts?: DbTableCommitConflict[]
 }
 
-const CONNECTIONS_KEY = 'dataforge.connections'
-const HISTORY_KEY = 'dataforge.queryHistory'
-const TABS_KEY = 'dataforge.queryTabs'
-const MAX_HISTORY = 60
-const MAX_STORED_TABS = 20
-const MAX_STORED_SQL = 200000
 const ROW_LIMIT = 100000
 
 function createResult(target = '—'): TabResultState {
@@ -271,118 +269,8 @@ function createTableTab(id: string, name: string, database: string | undefined, 
   }
 }
 
-function readLegacy(): ConnectionProfile[] {
-  try {
-    const raw = localStorage.getItem(CONNECTIONS_KEY)
-    if (!raw) return []
-    const list = JSON.parse(raw) as ConnectionProfile[]
-    return list.map(item => ({
-      ...item,
-      password: undefined,
-      sshPassword: undefined,
-      status: 'idle' as ConnectionStatus,
-      objects: undefined,
-      tables: [],
-      databases: [],
-      objectsByDatabase: {},
-      latency: undefined,
-      version: undefined,
-      lastConnectedAt: undefined,
-      transaction: false,
-    }))
-  } catch {
-    return []
-  }
-}
-
-/** 只持久化静态配置，运行时状态（表结构、连接状态）不入库 */
-function sanitize(list: ConnectionProfile[]) {
-  return list.map(item => {
-    const copy: ConnectionProfile = { ...item }
-    delete copy.password
-    delete copy.sshPassword
-    delete copy.status
-    delete copy.tables
-    delete copy.databases
-    delete copy.objects
-    delete copy.objectsByDatabase
-    delete copy.latency
-    delete copy.version
-    delete copy.lastConnectedAt
-    delete copy.transaction
-    return copy
-  })
-}
-
 function now() {
   return new Date().toLocaleTimeString('zh-CN', { hour12: false })
-}
-
-/** 执行历史持久化：只在本地保存 SQL 与结果摘要，不保存结果行 */
-function readStoredHistory(): RunRecord[] {
-  try {
-    const data = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]')
-    if (!Array.isArray(data)) return []
-    return data
-      .filter((item: unknown): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-      .filter(item => typeof item.sql === 'string' && String(item.sql).trim())
-      .slice(0, MAX_HISTORY)
-      .map((item, index) => ({
-        id: typeof item.id === 'string' ? item.id : `run-${index}`,
-        at: typeof item.at === 'string' ? item.at : '',
-        timestamp: Number(item.timestamp) || 0,
-        elapsed: typeof item.elapsed === 'string' ? item.elapsed : '—',
-        rows: Number(item.rows) || 0,
-        sql: String(item.sql).slice(0, MAX_STORED_SQL),
-        ok: item.ok !== false,
-        connection: typeof item.connection === 'string' ? item.connection : '',
-        database: typeof item.database === 'string' ? item.database : '',
-      }))
-  } catch {
-    return []
-  }
-}
-
-interface StoredQueryTab {
-  id: string
-  title: string
-  sql: string
-  connectionId?: string
-  database?: string
-  filePath?: string
-  fileName?: string
-}
-
-/** 查询标签持久化：只恢复 SQL 文本与绑定目标，不恢复结果与草稿 */
-function readStoredQueryTabs(): StoredQueryTab[] {
-  try {
-    const data = JSON.parse(localStorage.getItem(TABS_KEY) || '[]')
-    if (!Array.isArray(data)) return []
-    return data
-      .filter((item: unknown): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-      .filter(item => typeof item.id === 'string' && typeof item.sql === 'string')
-      .slice(0, MAX_STORED_TABS)
-      // 旧版本启动时自动创建的空白「查询 1」不再恢复；用户有实际改动/绑定连接的标签照常保留
-      .filter(item => !(
-        item.id === 'query-1'
-        && item.title === '查询 1'
-        && item.sql === starterSql
-        && !item.connectionId
-        && !item.database
-        && !item.filePath
-      ))
-      .map(item => ({
-        id: String(item.id),
-        title: typeof item.title === 'string' && item.title.trim() ? item.title : '查询',
-        sql: String(item.sql).slice(0, MAX_STORED_SQL),
-        connectionId: typeof item.connectionId === 'string' && item.connectionId ? item.connectionId : undefined,
-        database: typeof item.database === 'string' && item.database ? item.database : undefined,
-        filePath: typeof item.filePath === 'string' && item.filePath ? item.filePath : undefined,
-        fileName: typeof item.fileName === 'string' && item.fileName ? item.fileName : undefined,
-      }))
-  } catch {
-    return []
-  }
 }
 
 export const useWorkspace = defineStore('dataforge-workspace', () => {
@@ -487,43 +375,13 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
   const pageSize = computed(() => settingsState.pageSize)
 
   watch(connections, async list => {
-    const plain = sanitize(list)
+    const plain = sanitizeConnections(list)
     if (hasDesktopConfig) {
       await saveStoredConnections(plain)
       return
     }
-    try {
-      localStorage.setItem(CONNECTIONS_KEY, JSON.stringify(plain))
-    } catch {
-      /* 忽略存储失败 */
-    }
+    writeConnectionsFallback(plain)
   }, { deep: true })
-
-  /** 标签与 SQL 文本落本地：输入时防抖，避免每个字符都写一次 */
-  let persistTimer: ReturnType<typeof setTimeout> | null = null
-  function schedulePersistTabs() {
-    if (persistTimer) clearTimeout(persistTimer)
-    persistTimer = setTimeout(() => {
-      persistTimer = null
-      try {
-        const payload = tabs.value
-          .filter((tab): tab is QueryTab => tab.kind === 'query')
-          .slice(0, MAX_STORED_TABS)
-          .map(tab => ({
-            id: tab.id,
-            title: tab.title,
-            sql: tab.sql.slice(0, MAX_STORED_SQL),
-            connectionId: tab.connectionId,
-            database: tab.database,
-            filePath: tab.filePath,
-            fileName: tab.fileName,
-          }))
-        localStorage.setItem(TABS_KEY, JSON.stringify(payload))
-      } catch {
-        /* 忽略存储失败 */
-      }
-    }, 400)
-  }
 
   function recordHistory(sql: string, detail: { ok: boolean; rows: number; elapsed: string }) {
     const connection = activeConnection.value
@@ -545,13 +403,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     history.value = []
   }
 
-  watch(history, list => {
-    try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, MAX_HISTORY)))
-    } catch {
-      /* 忽略存储失败 */
-    }
-  }, { deep: true })
+  watch(history, list => writeStoredHistory(list), { deep: true })
 
   /**
    * 只跟踪查询标签的文本字段：表标签的结果行会持续追加，
@@ -569,7 +421,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       fileName: tab.fileName,
     })))
 
-  watch(persistableTabs, () => schedulePersistTabs(), { deep: true })
+  watch(persistableTabs, () => scheduleStoredQueryTabs(persistableTabs.value), { deep: true })
 
   /** 启动时读取连接配置：优先用户数据目录 JSON，其次迁移旧 localStorage 数据 */
   async function hydrateConnections() {
@@ -592,12 +444,12 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       }))
       return
     }
-    const legacy = readLegacy()
+    const legacy = readLegacyConnections()
     if (!legacy.length) return
     connections.value = legacy
     if (hasDesktopConfig) {
-      await saveStoredConnections(sanitize(legacy))
-      try { localStorage.removeItem(CONNECTIONS_KEY) } catch { /* ignore */ }
+      await saveStoredConnections(sanitizeConnections(legacy))
+      clearLegacyConnections()
     }
   }
 
@@ -684,7 +536,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     if (tab?.committing) return { ok: false, reason: '正在提交，请稍候' }
     if (!tab) {
       tab = createTableTab(id, name, dbName, connection.id)
-      restoreTableView(tab)
+      restoreTableViewState(tab)
       tabs.value.push(tab)
     } else {
       tab.database = dbName
@@ -703,7 +555,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       tab.structure = undefined
       tab.structureLoading = false
       tab.structureError = ''
-      restoreTableView(tab)
+      restoreTableViewState(tab)
     }
 
     activeId.value = id
@@ -799,7 +651,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       tab.page = response.page ?? tab.page
       if (response.orderBy !== undefined) tab.orderBy = response.orderBy ?? []
       if (response.filters) tab.filters = response.filters
-      persistTableView(tab)
+      persistTableViewState(tab)
 
       const resultColumns = response.columns ?? []
       const resultNames = new Set(resultColumns.map(column => column.name))
@@ -879,68 +731,6 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     return loadTablePage(tab.id)
   }
 
-  /** 视图状态按 连接+库+表 维度持久化，切标签与重启后恢复 */
-  const VIEW_PREFIX = 'dataforge.view.'
-
-  function tableViewKey(tab: TableTab) {
-    return `${VIEW_PREFIX}${tab.connectionId || 'none'}::${tab.database || ''}::${tab.table}`
-  }
-
-  function persistTableView(tab: TableTab) {
-    try {
-      localStorage.setItem(tableViewKey(tab), JSON.stringify({
-        filters: tab.filters,
-        orderBy: tab.orderBy,
-        hiddenColumns: tab.hiddenColumns,
-        columnWidths: tab.columnWidths,
-      }))
-    } catch {
-      /* 存储失败（隐私模式/写满）不影响功能 */
-    }
-  }
-
-  function restoreTableView(tab: TableTab) {
-    try {
-      const raw = localStorage.getItem(tableViewKey(tab))
-      if (!raw) return
-      const data = JSON.parse(raw) as {
-        filters?: TableFilter[]
-        orderBy?: TableOrder[] | TableOrder
-        hiddenColumns?: string[]
-        columnWidths?: Record<string, number>
-      }
-      if (Array.isArray(data.filters)) {
-        tab.filters = data.filters.slice(0, 10).map(filter => ({
-          column: String(filter?.column ?? ''),
-          operator: filter?.operator ?? 'equals',
-          value: String(filter?.value ?? ''),
-        })).filter(filter => filter.column)
-      }
-      // 兼容旧版单列排序对象
-      if (Array.isArray(data.orderBy)) {
-        tab.orderBy = data.orderBy.slice(0, 8).map((order): TableOrder => ({
-          column: String(order?.column ?? ''),
-          direction: order?.direction === 'desc' ? 'desc' : 'asc',
-        })).filter(order => order.column)
-      } else if (data.orderBy && typeof data.orderBy === 'object') {
-        tab.orderBy = [{ column: String(data.orderBy.column), direction: data.orderBy.direction === 'desc' ? 'desc' as const : 'asc' as const }]
-      }
-      if (Array.isArray(data.hiddenColumns)) {
-        tab.hiddenColumns = data.hiddenColumns.map(String).slice(0, 200)
-      }
-      if (data.columnWidths && typeof data.columnWidths === 'object' && !Array.isArray(data.columnWidths)) {
-        const widths: Record<string, number> = {}
-        for (const [column, width] of Object.entries(data.columnWidths)) {
-          const value = Number(width)
-          if (column && Number.isFinite(value)) widths[column] = Math.max(80, Math.round(value))
-        }
-        tab.columnWidths = widths
-      }
-    } catch {
-      /* 损坏的持久化数据直接忽略 */
-    }
-  }
-
   async function setTableFilters(filters: TableFilter[]) {
     const tab = activeTableTab.value
     if (!tab) return { ok: false, reason: '当前不是表标签' }
@@ -1010,7 +800,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     const tab = findTableTab(tabId)
     if (!tab) return
     tab.columnWidths = { ...tab.columnWidths, [column]: Math.max(80, Math.round(width)) }
-    persistTableView(tab)
+    persistTableViewState(tab)
   }
 
   function resetTableColumnWidth(tabId: string, column: string) {
@@ -1019,7 +809,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     const widths = { ...tab.columnWidths }
     delete widths[column]
     tab.columnWidths = widths
-    persistTableView(tab)
+    persistTableViewState(tab)
   }
 
   function setTableColumnHidden(tabId: string, column: string, hidden: boolean) {
@@ -1030,21 +820,21 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     const currentHidden = tab.hiddenColumns ?? []
     if (!hidden) {
       tab.hiddenColumns = currentHidden.filter(name => name !== column)
-      persistTableView(tab)
+      persistTableViewState(tab)
       return
     }
     if (currentHidden.includes(column)) return
     const visible = resultColumns.filter(item => item.name !== column && !currentHidden.includes(item.name))
     if (!visible.length) return
     tab.hiddenColumns = [...currentHidden, column]
-    persistTableView(tab)
+    persistTableViewState(tab)
   }
 
   function showAllTableColumns(tabId?: string) {
     const tab = findTableTab(tabId)
     if (!tab) return
     tab.hiddenColumns = []
-    persistTableView(tab)
+    persistTableViewState(tab)
   }
 
   function findTableTab(tabId?: string) {
