@@ -140,12 +140,12 @@ function authTarget(payload) {
  * 目标与保存时不一致时直接拒绝，避免已保存的密码被发到别的主机。
  * slot：'primary' = 登录密码，'secondary' = 私钥口令（两个槽位绑定同一个 ssh 目标）。
  */
-function storedSecret(payload, explicit, slot = 'primary') {
+async function storedSecret(payload, explicit, slot = 'primary') {
   const direct = String(explicit || '')
   if (direct) return { ok: true, password: direct }
   const id = String((payload && payload.id) || '')
   if (!id) return { ok: true, password: '' }
-  const result = credentials.resolve(id, slot, authTarget(payload))
+  const result = await credentials.resolve(id, slot, authTarget(payload))
   if (result.ok) return result
   if (result.code === 'missing') return { ok: true, password: '' }
   return result
@@ -183,18 +183,18 @@ function readPrivateKey(keyPath) {
  * - password：调用方传入或从加密凭据库读取的登录密码
  * - key：私钥文件内容 + 口令（口令存在凭据库的 sshPassword 槽位）
  */
-function resolveAuth(payload) {
+async function resolveAuth(payload) {
   if (payload && payload.authType === 'key') {
     const key = readPrivateKey(payload.keyPath)
     if (!key.ok) return { ok: false, error: key.error }
     // 密钥口令复用 secondary 槽位，同样受目标绑定约束
-    const passphrase = storedSecret(payload, payload.passphrase, 'secondary')
+    const passphrase = await storedSecret(payload, payload.passphrase, 'secondary')
     if (!passphrase.ok) return { ok: false, error: passphrase.error }
     const auth = { privateKey: key.content }
     if (passphrase.password) auth.passphrase = passphrase.password
     return { ok: true, auth }
   }
-  const password = storedSecret(payload, payload.password)
+  const password = await storedSecret(payload, payload.password)
   if (!password.ok) return { ok: false, error: password.error }
   if (!password.password) return { ok: false, error: '请填写登录密码' }
   return { ok: true, auth: { password: password.password } }
@@ -231,7 +231,7 @@ async function testConnection(payload, timeoutSeconds) {
   const port = Number(payload && payload.port) || 22
   const user = String((payload && payload.user) || 'root').trim() || 'root'
   if (!host) return { ok: false, error: '请填写主机地址' }
-  const auth = resolveAuth(payload)
+  const auth = await resolveAuth(payload)
   if (!auth.ok) return { ok: false, error: auth.error }
 
   const timeoutMs = resolveTimeoutMs(timeoutSeconds)
@@ -311,7 +311,7 @@ async function connect(payload, sender, timeoutSeconds) {
 
   if (!id) return { ok: false, error: '缺少连接标识' }
   if (!host) return { ok: false, error: '请填写主机地址' }
-  const auth = resolveAuth(payload)
+  const auth = await resolveAuth(payload)
   const meta = {
     connectionId: id,
     connectionName: String((payload && payload.name) || '').slice(0, 128),

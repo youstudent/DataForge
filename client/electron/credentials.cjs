@@ -52,9 +52,14 @@ function filePath(scope = DEFAULT_SCOPE) {
   return scopeFile(scope)
 }
 
-function available() {
+/**
+ * 系统加密是否可用。Electron 45 起同步的 isEncryptionAvailable 已弃用，
+ * 这里统一走异步接口（加密/解密同样使用异步 API）。
+ */
+async function available() {
   try {
-    return safeStorage.isEncryptionAvailable()
+    if (!safeStorage || typeof safeStorage.isAsyncEncryptionAvailable !== 'function') return false
+    return Boolean(await safeStorage.isAsyncEncryptionAvailable())
   } catch {
     return false
   }
@@ -89,16 +94,23 @@ function writeStore(store, scope = DEFAULT_SCOPE) {
   return writeFileAtomic(scopeFile(scope), store)
 }
 
-function encrypt(value) {
-  return safeStorage.encryptString(String(value)).toString('base64')
+async function encrypt(value) {
+  const buffer = await safeStorage.encryptStringAsync(String(value))
+  return buffer.toString('base64')
 }
 
-function decrypt(payload) {
+/**
+ * 解密成 { text, resealed }。resealed 只在系统密钥轮换时非空（新密钥下的密文），
+ * 由调用方写回文件；解密失败返回空串，避免把密文当成密码使用。
+ */
+async function decryptValue(payload) {
+  if (!payload) return { text: '', resealed: '' }
   try {
-    if (!payload) return ''
-    return safeStorage.decryptString(Buffer.from(String(payload), 'base64'))
+    const result = await safeStorage.decryptStringAsync(Buffer.from(String(payload), 'base64'))
+    if (!result.shouldReEncrypt) return { text: result.result, resealed: '' }
+    return { text: result.result, resealed: await encrypt(result.result) }
   } catch {
-    return ''
+    return { text: '', resealed: '' }
   }
 }
 
@@ -129,9 +141,9 @@ function migrateLegacyAiKey() {
  *   或运维模块的 SSH 登录密码（只有 ssh 目标时绑 ssh 目标）；
  * - sshPassword 槽：工作台的 SSH 隧道密码，或运维的私钥口令（绑 ssh 目标）。
  */
-function save(id, password, sshPassword, scope = DEFAULT_SCOPE, targets = null) {
+async function save(id, password, sshPassword, scope = DEFAULT_SCOPE, targets = null) {
   if (!id) return { ok: false, error: '缺少连接标识' }
-  if (!available()) return { ok: false, error: '系统加密服务不可用，密码未保存，重启后需重新输入' }
+  if (!(await available())) return { ok: false, error: '系统加密服务不可用，密码未保存，重启后需重新输入' }
 
   // AI Key 与连接无关，不做绑定
   const aiScope = scope === 'ai'
@@ -152,7 +164,7 @@ function save(id, password, sshPassword, scope = DEFAULT_SCOPE, targets = null) 
   const next = { ...current }
   try {
     if (password) {
-      next.password = encrypt(password)
+      next.password = await encrypt(password)
       if (!aiScope) {
         next.passwordTarget = passwordTarget
         next.passwordKind = dbTarget ? 'db' : 'ssh'
@@ -160,7 +172,7 @@ function save(id, password, sshPassword, scope = DEFAULT_SCOPE, targets = null) 
       }
     }
     if (sshPassword) {
-      next.sshPassword = encrypt(sshPassword)
+      next.sshPassword = await encrypt(sshPassword)
       if (!aiScope) next.sshTarget = sshTarget
     }
   } catch (error) {
@@ -173,11 +185,22 @@ function save(id, password, sshPassword, scope = DEFAULT_SCOPE, targets = null) 
 }
 
 /** 供主进程内部取用，不回传渲染进程 */
-function get(id, scope = DEFAULT_SCOPE) {
+async function get(id, scope = DEFAULT_SCOPE) {
   if (scope === 'ai') migrateLegacyAiKey()
-  const entry = id ? readStore(scope)[id] : null
+  const store = readStore(scope)
+  const entry = id ? store[id] : null
   if (!entry || typeof entry !== 'object') return { password: '', sshPassword: '' }
-  return { password: decrypt(entry.password), sshPassword: decrypt(entry.sshPassword) }
+  const password = await decryptValue(entry.password)
+  const sshPassword = await decryptValue(entry.sshPassword)
+  // 系统密钥轮换后按新密钥写回，避免旧密文以后解不开
+  if (password.resealed || sshPassword.resealed) {
+    const next = { ...entry }
+    if (password.resealed) next.password = password.resealed
+    if (sshPassword.resealed) next.sshPassword = sshPassword.resealed
+    store[id] = next
+    writeStore(store, scope)
+  }
+  return { password: password.text, sshPassword: sshPassword.text }
 }
 
 /**
@@ -213,10 +236,11 @@ function matchBinding(encrypted, bound, target, kind) {
  * 返回 { ok: true, password } 或 { ok: false, code, error }；
  * code 让调用方区分「没存过密码」（可继续让服务器判断）和「目标不一致」（必须重新输入）。
  */
-function resolve(id, slot, target, scope = DEFAULT_SCOPE) {
-  if (scope === 'ai') return { ok: true, password: get(id, scope).password }
+async function resolve(id, slot, target, scope = DEFAULT_SCOPE) {
+  if (scope === 'ai') return { ok: true, password: (await get(id, scope)).password }
 
-  const entry = id ? readStore(scope)[id] : null
+  const store = readStore(scope)
+  const entry = id ? store[id] : null
   if (!entry || typeof entry !== 'object') return { ok: false, code: 'missing', error: '没有保存的密码' }
 
   const secondary = slot === 'secondary'
@@ -225,14 +249,20 @@ function resolve(id, slot, target, scope = DEFAULT_SCOPE) {
   const bound = secondary ? entry.sshTarget : (entry.passwordTarget ?? entry.dbTarget)
   const check = matchBinding(encrypted, bound, target, secondary ? 'ssh' : 'db')
   if (!check.ok) return check
-  return { ok: true, password: decrypt(encrypted) }
+  const decrypted = await decryptValue(encrypted)
+  // 系统密钥轮换后按新密钥写回
+  if (decrypted.resealed) {
+    store[id] = { ...entry, [secondary ? 'sshPassword' : 'password']: decrypted.resealed }
+    writeStore(store, scope)
+  }
+  return { ok: true, password: decrypted.text }
 }
 
 /**
  * 是否存有密码。传入 targets 时只报告与当前目标匹配的条目，
  * 避免界面上显示「已保存，留空沿用」但实际连不上。
  */
-function has(id, scope = DEFAULT_SCOPE, targets = null) {
+async function has(id, scope = DEFAULT_SCOPE, targets = null) {
   if (scope === 'ai') migrateLegacyAiKey()
   const entry = id ? readStore(scope)[id] : null
   const empty = { ok: true, password: false, sshPassword: false }

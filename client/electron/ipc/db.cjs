@@ -33,11 +33,11 @@ function sshTargetOf(profile) {
  * 取密码：显式传入优先；否则只在「保存时的目标 == 当前目标」时复用加密库里的密码。
  * 目标不一致直接拒绝，避免渲染层改掉 host 就把已保存的密码发到别的主机。
  */
-function passwordFor(id, slot, target, explicit) {
+async function passwordFor(id, slot, target, explicit) {
   const direct = String(explicit || '')
   if (direct) return { ok: true, password: direct }
   if (!id || !target) return { ok: true, password: '' }
-  const result = credentials.resolve(id, slot, target)
+  const result = await credentials.resolve(id, slot, target)
   if (result.ok) return result
   // 从来没保存过密码：交给服务器判断（Redis 等允许无密码连接）
   if (result.code === 'missing') return { ok: true, password: '' }
@@ -45,11 +45,11 @@ function passwordFor(id, slot, target, explicit) {
 }
 
 /** 一次解析出数据库密码与 SSH 密码 */
-function connectionSecrets(id, profile, password, sshPassword) {
-  const pass = passwordFor(id, 'primary', dbTargetOf(profile), password)
+async function connectionSecrets(id, profile, password, sshPassword) {
+  const pass = await passwordFor(id, 'primary', dbTargetOf(profile), password)
   if (!pass.ok) return pass
   const target = sshTargetOf(profile)
-  const sshPass = target ? passwordFor(id, 'secondary', target, sshPassword) : { ok: true, password: '' }
+  const sshPass = target ? await passwordFor(id, 'secondary', target, sshPassword) : { ok: true, password: '' }
   if (!sshPass.ok) return sshPass
   return { ok: true, password: pass.password, sshPassword: sshPass.password }
 }
@@ -69,23 +69,23 @@ module.exports = function registerDbIpc(ctx) {
     handle, createTask, cancelTask, confirmHighRisk, BrowserWindow, dialog, getSettings, getMainWindow,
   } = ctx
 
-  handle('db:test', (_event, profile, password, sshPassword) => {
+  handle('db:test', async (_event, profile, password, sshPassword) => {
     if (profile && profile.source === 'sqlite') {
       const checked = sqliteFileAllowed(profile)
       return checked.ok ? sqlite.test(profile) : { ok: false, error: checked.error }
     }
-    const secrets = connectionSecrets(profile && profile.id, profile, password, sshPassword)
+    const secrets = await connectionSecrets(profile && profile.id, profile, password, sshPassword)
     if (!secrets.ok) return { ok: false, error: secrets.error }
     return profile && profile.source === 'redis'
       ? redis.test(profile, secrets.password, secrets.sshPassword, getSettings().timeout)
       : db.test(profile, secrets.password, secrets.sshPassword, getSettings().timeout)
   })
-  handle('db:connect', (_event, id, profile, password, sshPassword) => {
+  handle('db:connect', async (_event, id, profile, password, sshPassword) => {
     if (profile && profile.source === 'sqlite') {
       const checked = sqliteFileAllowed(profile)
       return checked.ok ? sqlite.connect(id, profile) : { ok: false, error: checked.error }
     }
-    const secrets = connectionSecrets(id, profile, password, sshPassword)
+    const secrets = await connectionSecrets(id, profile, password, sshPassword)
     if (!secrets.ok) return { ok: false, error: secrets.error }
     return profile && profile.source === 'redis'
       ? redis.connect(id, profile, secrets.password, secrets.sshPassword, getSettings().timeout)

@@ -235,31 +235,31 @@ function writeConfigFile(config) {
 }
 
 /** Key 只在绑定的接口地址上生效，地址变更后必须重填 */
-function keyReady(config) {
+async function keyReady(config) {
   const endpoint = normalizeEndpoint(config.baseUrl)
   if (!endpoint || !config.keyEndpoint || config.keyEndpoint !== endpoint) return false
-  return Boolean(credentials.has(KEY_ID, KEY_SCOPE).password)
+  return Boolean((await credentials.has(KEY_ID, KEY_SCOPE)).password)
 }
 
-function getConfig() {
+async function getConfig() {
   const config = readConfigFile()
   return {
     ok: true,
     baseUrl: config.baseUrl,
     model: config.model,
-    hasKey: keyReady(config),
+    hasKey: await keyReady(config),
     privacy: config.privacy,
   }
 }
 
-function saveConfig(payload) {
+async function saveConfig(payload) {
   const baseUrl = String((payload && payload.baseUrl) || '').trim()
   const model = String((payload && payload.model) || '').trim()
   const endpoint = normalizeEndpoint(baseUrl)
   if (baseUrl && !endpoint) return { ok: false, error: '接口地址需以 http(s):// 开头' }
 
   const current = readConfigFile()
-  const hadKey = Boolean(credentials.has(KEY_ID, KEY_SCOPE).password)
+  const hadKey = Boolean((await credentials.has(KEY_ID, KEY_SCOPE)).password)
   let keyEndpoint = current.keyEndpoint
   let keyCleared = false
   if (hadKey) {
@@ -281,13 +281,13 @@ function saveConfig(payload) {
 }
 
 /** 对话与测试使用的配置：只读主进程文件，不接受渲染层覆盖 */
-function readConfig() {
+async function readConfig() {
   const config = readConfigFile()
   const endpoint = normalizeEndpoint(config.baseUrl)
   if (!endpoint) return { error: '请先在设置中填写接口地址' }
   const model = config.model.trim()
   if (!model) return { error: '请先在设置中填写模型名称' }
-  const apiKey = credentials.get(KEY_ID, KEY_SCOPE).password
+  const apiKey = (await credentials.get(KEY_ID, KEY_SCOPE)).password
   if (!apiKey) return { error: '请先在「设置 → AI 助手」中填写 API Key' }
   if (config.keyEndpoint !== endpoint) return { error: '接口地址已变更，请重新填写 API Key' }
   return { endpoint, model, apiKey, privacy: config.privacy }
@@ -984,7 +984,7 @@ async function streamCompletion(options) {
 
 /** 设置页测试连接：用最小请求验证地址、模型与 Key */
 async function test() {
-  const config = readConfig()
+  const config = await readConfig()
   if (config.error) return { ok: false, error: config.error }
   const started = Date.now()
   const controller = new AbortController()
@@ -1174,18 +1174,18 @@ async function runAgent(requestId, payload, config, sender, controller) {
 }
 
 /** 只返回绑定在当前接口地址上的 Key 状态 */
-function hasKey() {
+async function hasKey() {
   const config = readConfigFile()
-  return { ok: true, has: keyReady(config) }
+  return { ok: true, has: await keyReady(config) }
 }
 
-function setKey(key) {
+async function setKey(key) {
   const value = String(key || '').trim()
   if (!value) return { ok: false, error: 'API Key 不能为空' }
   const config = readConfigFile()
   const endpoint = normalizeEndpoint(config.baseUrl)
   if (!endpoint) return { ok: false, error: '请先填写并保存接口地址' }
-  const saved = credentials.save(KEY_ID, value, '', KEY_SCOPE)
+  const saved = await credentials.save(KEY_ID, value, '', KEY_SCOPE)
   if (!saved.ok) return saved
   const written = writeConfigFile({ ...config, keyEndpoint: endpoint })
   return written.ok ? { ok: true } : written
@@ -1198,11 +1198,11 @@ function clearKey() {
   return result
 }
 
-function chat(payload, sender) {
+async function chat(payload, sender) {
   const requestId = String((payload && payload.requestId) || '').trim()
   if (!requestId) return { ok: false, error: '缺少请求标识' }
   if (requests.has(requestId)) return { ok: false, error: '请求已在进行中' }
-  const config = readConfig()
+  const config = await readConfig()
   if (config.error) return { ok: false, error: config.error }
 
   const controller = new AbortController()
