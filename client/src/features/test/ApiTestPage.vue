@@ -38,6 +38,7 @@ import ApiKvTable from './ApiKvTable.vue'
 import ApiSidebar from './ApiSidebar.vue'
 import CapturePanel from './CapturePanel.vue'
 import LoadTestPanel from './LoadTestPanel.vue'
+import './api.css'
 
 const { push } = useToast()
 
