@@ -20,6 +20,7 @@ import ObjectNameDialog from './ObjectNameDialog.vue'
 import RedisKeyDialog from './RedisKeyDialog.vue'
 import RedisStreamDialog from './RedisStreamDialog.vue'
 import SqliteTableDialog from './SqliteTableDialog.vue'
+import TableDdlDialog from './TableDdlDialog.vue'
 import TableDesignerDialog from './TableDesignerDialog.vue'
 import { dbDropDatabase, dbObjectDefinition, dbObjectDrop, dbRedisKeyValue, dbTableAction, type DbObjectType } from './db'
 import { buildRedisKeyRows, formatBytes, redisKeyCommand, REDIS_KEY_TYPES, type RedisTreeRow } from './redis'
@@ -273,6 +274,32 @@ const newObjectDialog = ref<{
   database: string
   type: CreatableType
 }>({ open: false, connectionId: '', database: '', type: 'procedure' })
+
+/** 查看建表语句：弹窗展示 DDL，可一键复制 */
+const tableDdlDialog = ref<{ open: boolean; connectionId: string; database: string; table: string }>({
+  open: false,
+  connectionId: '',
+  database: '',
+  table: '',
+})
+
+function openTableDdl(database: DatabaseView, item: TreeItem) {
+  tableDdlDialog.value = {
+    open: true,
+    connectionId: database.connectionId,
+    database: database.name,
+    table: item.name,
+  }
+}
+
+function onDdlOpenQuery(payload: { sql: string }) {
+  const dialog = tableDdlDialog.value
+  if (!dialog.connectionId) return
+  workspace.addQuery(dialog.connectionId, dialog.database)
+  workspace.updateSql(payload.sql)
+  tableDdlDialog.value.open = false
+  push('已在新查询标签打开建表语句', 'success')
+}
 
 const dbCharsetDialog = ref<{ open: boolean; connectionId: string; database: string }>({
   open: false,
@@ -757,7 +784,8 @@ function menuItemsFor(database: DatabaseView, group: GroupView, item: TreeItem):
     key: 'definition',
     label: group.id === 'tables' ? '查看建表语句' : '查看定义',
     icon: FileCode,
-    action: () => openDefinition(database, group, item),
+    // 建表语句用弹窗直接展示并可一键复制；其他对象仍沿用「新查询标签打开」
+    action: () => (group.id === 'tables' ? openTableDdl(database, item) : openDefinition(database, group, item)),
   })
 
   if (group.id !== 'tables') {
@@ -1851,6 +1879,16 @@ function refreshActive() {
       :type="newObjectDialog.type"
       @close="newObjectDialog.open = false"
       @applied="onObjectCreated"
+    />
+
+    <TableDdlDialog
+      v-if="tableDdlDialog.connectionId"
+      :open="tableDdlDialog.open"
+      :connection-id="tableDdlDialog.connectionId"
+      :database="tableDdlDialog.database"
+      :table="tableDdlDialog.table"
+      @close="tableDdlDialog.open = false"
+      @open-query="onDdlOpenQuery"
     />
 
     <DatabaseCharsetDialog
