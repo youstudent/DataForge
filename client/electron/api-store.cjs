@@ -28,30 +28,33 @@ function normalizeStore(data) {
  * 注意：保存的接口是扁平结构（SavedApiRequest extends RequestConfig），
  * 认证字段直接挂在 item 上，没有嵌套的 config。
  */
-function sealItem(item) {
+async function sealItem(item) {
   if (!item || typeof item !== 'object') return item
   return {
     ...item,
-    authToken: secretBox.seal(item.authToken),
-    authPassword: secretBox.seal(item.authPassword),
-    headers: secretBox.sealRows(item.headers),
+    authToken: await secretBox.seal(item.authToken),
+    authPassword: await secretBox.seal(item.authPassword),
+    headers: await secretBox.sealRows(item.headers),
   }
 }
 
-function openItem(item) {
+async function openItem(item, ctx) {
   if (!item || typeof item !== 'object') return item
+  const token = await secretBox.openValue(item.authToken)
+  const password = await secretBox.openValue(item.authPassword)
+  if ((token.resealed || password.resealed) && ctx) ctx.reseal = true
   return {
     ...item,
-    authToken: secretBox.open(item.authToken),
-    authPassword: secretBox.open(item.authPassword),
-    headers: secretBox.openRows(item.headers),
+    authToken: token.text,
+    authPassword: password.text,
+    headers: await secretBox.openRows(item.headers, ctx),
   }
 }
 
 /** 升级前存下的明文凭据：读取时顺手改写成密文，避免明文长期留在磁盘上 */
-function migrateSealed(store) {
+async function migrateSealed(store) {
   try {
-    const sealed = { ...store, items: store.items.map(sealItem) }
+    const sealed = { ...store, items: await Promise.all(store.items.map(sealItem)) }
     const next = JSON.stringify(sealed, null, 2)
     if (next === JSON.stringify(store, null, 2)) return
     const file = filePath()
@@ -64,23 +67,27 @@ function migrateSealed(store) {
   }
 }
 
-function loadStore() {
+async function loadStore() {
   try {
     const raw = fs.readFileSync(filePath(), 'utf8')
     const parsed = JSON.parse(raw)
     const store = normalizeStore(parsed)
     if (!store) return null
-    migrateSealed(store)
-    return { ...store, items: store.items.map(openItem) }
+    await migrateSealed(store)
+    const ctx = { reseal: false }
+    const loaded = { ...store, items: await Promise.all(store.items.map(item => openItem(item, ctx))) }
+    // 系统密钥轮换后按新密钥重写一遍，避免旧密文以后解不开
+    if (ctx.reseal) await saveStore(loaded)
+    return loaded
   } catch {
     return null
   }
 }
 
-function saveStore(data) {
+async function saveStore(data) {
   const normalized = normalizeStore(data)
   if (!normalized) return { ok: false, error: '接口数据格式不正确' }
-  const store = { ...normalized, items: normalized.items.map(sealItem) }
+  const store = { ...normalized, items: await Promise.all(normalized.items.map(sealItem)) }
   let temp = ''
   try {
     const file = filePath()

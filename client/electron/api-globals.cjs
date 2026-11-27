@@ -115,18 +115,18 @@ function normalizeStore(data) {
 }
 
 /** 对每个环境里的变量做加解密（与默认变量同一套规则） */
-function mapEnvironments(list, mapper) {
-  return list.map(env => ({ ...env, variables: mapper(env.variables) }))
+async function mapEnvironments(list, mapper) {
+  return Promise.all(list.map(async env => ({ ...env, variables: await mapper(env.variables) })))
 }
 
 /** 升级前存下的明文凭据：读取时顺手改写成密文 */
-function migrateSealed(store) {
+async function migrateSealed(store) {
   try {
     const sealed = {
       ...store,
-      headers: secretBox.sealRows(store.headers),
-      variables: secretBox.sealRows(store.variables),
-      environments: mapEnvironments(store.environments, secretBox.sealRows),
+      headers: await secretBox.sealRows(store.headers),
+      variables: await secretBox.sealRows(store.variables),
+      environments: await mapEnvironments(store.environments, secretBox.sealRows),
     }
     const next = JSON.stringify(sealed, null, 2)
     if (next === JSON.stringify(store, null, 2)) return
@@ -141,31 +141,35 @@ function migrateSealed(store) {
 }
 
 /** 全局请求头与变量里的凭据同样加密落盘（如 Authorization、access_token） */
-function loadStore() {
+async function loadStore() {
   try {
     const raw = fs.readFileSync(filePath(), 'utf8')
     const store = normalizeStore(JSON.parse(raw))
     if (!store) return null
-    migrateSealed(store)
-    return {
+    await migrateSealed(store)
+    const ctx = { reseal: false }
+    const loaded = {
       ...store,
-      headers: secretBox.openRows(store.headers),
-      variables: secretBox.openRows(store.variables),
-      environments: mapEnvironments(store.environments, secretBox.openRows),
+      headers: await secretBox.openRows(store.headers, ctx),
+      variables: await secretBox.openRows(store.variables, ctx),
+      environments: await mapEnvironments(store.environments, rows => secretBox.openRows(rows, ctx)),
     }
+    // 系统密钥轮换后按新密钥重写一遍，避免旧密文以后解不开
+    if (ctx.reseal) await saveStore(loaded)
+    return loaded
   } catch {
     return null
   }
 }
 
-function saveStore(data) {
+async function saveStore(data) {
   const normalized = normalizeStore(data)
   if (!normalized) return { ok: false, error: '公共配置格式不正确' }
   const store = {
     ...normalized,
-    headers: secretBox.sealRows(normalized.headers),
-    variables: secretBox.sealRows(normalized.variables),
-    environments: mapEnvironments(normalized.environments, secretBox.sealRows),
+    headers: await secretBox.sealRows(normalized.headers),
+    variables: await secretBox.sealRows(normalized.variables),
+    environments: await mapEnvironments(normalized.environments, secretBox.sealRows),
   }
   let temp = ''
   try {

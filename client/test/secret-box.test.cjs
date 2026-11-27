@@ -29,25 +29,25 @@ test('普通字段不被误伤', () => {
   }
 })
 
-test('加密不可用时保持明文，避免把用户数据弄丢', () => {
-  if (available()) return // Electron 内运行时由 verify:electron 覆盖
-  assert.equal(seal('token-123'), 'token-123')
-  assert.equal(seal(''), '')
+test('加密不可用时保持明文，避免把用户数据弄丢', async () => {
+  if (await available()) return // Electron 内运行时由 verify:electron 覆盖
+  assert.equal(await seal('token-123'), 'token-123')
+  assert.equal(await seal(''), '')
   // 别的机器加密过的值在本机解不开：按空值处理，不会把密文当 token 发出去
-  assert.equal(open('enc:v1:AAAA'), '')
-  assert.equal(open('plain-token'), 'plain-token')
+  assert.equal(await open('enc:v1:AAAA'), '')
+  assert.equal(await open('plain-token'), 'plain-token')
 })
 
-test('行列表：只在名字像凭据的行上做加解密，结构保持不变', () => {
+test('行列表：只在名字像凭据的行上做加解密，结构保持不变', async () => {
   const rows = [
     { enabled: true, key: 'Accept', value: 'application/json', desc: '' },
     { enabled: true, key: 'Authorization', value: 'Bearer abc', desc: '登录态' },
   ]
-  const sealed = sealRows(rows)
+  const sealed = await sealRows(rows)
   assert.equal(sealed.length, 2)
   assert.equal(sealed[0].value, 'application/json')
   assert.equal(sealed[1].desc, '登录态')
-  const opened = openRows(rows)
+  const opened = await openRows(rows)
   assert.equal(opened[0].value, 'application/json')
   assert.equal(opened[1].value, 'Bearer abc')
 })

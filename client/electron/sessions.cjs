@@ -19,14 +19,14 @@ function dbPath() {
 }
 
 /** 把历史明文行就地加密；系统加密不可用时跳过，保持可用 */
-function migratePlaintext(database) {
-  if (!secretBox.available()) return
+async function migratePlaintext(database) {
+  if (!(await secretBox.available())) return
   try {
     const rows = database.prepare('SELECT id, title, payload FROM sessions').all()
     const update = database.prepare('UPDATE sessions SET title = ?, payload = ? WHERE id = ?')
     for (const row of rows) {
-      const title = secretBox.seal(row.title)
-      const payload = secretBox.seal(row.payload)
+      const title = await secretBox.seal(row.title)
+      const payload = await secretBox.seal(row.payload)
       if (title !== row.title || payload !== row.payload) update.run(title, payload, row.id)
     }
   } catch {
@@ -34,7 +34,7 @@ function migratePlaintext(database) {
   }
 }
 
-function open() {
+async function open() {
   if (db) return db
   db = new DatabaseSync(dbPath())
   db.exec(`
@@ -47,7 +47,7 @@ function open() {
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions (updated_at DESC);
   `)
-  migratePlaintext(db)
+  await migratePlaintext(db)
   return db
 }
 
@@ -73,15 +73,26 @@ function validate(raw) {
   }
 }
 
-function list() {
+async function list() {
   try {
-    const rows = open().prepare(
-      'SELECT payload FROM sessions ORDER BY updated_at DESC LIMIT ?',
+    const database = await open()
+    const rows = database.prepare(
+      'SELECT id, payload FROM sessions ORDER BY updated_at DESC LIMIT ?',
     ).all(MAX_SESSIONS)
+    const update = database.prepare('UPDATE sessions SET payload = ? WHERE id = ?')
     const result = []
     for (const row of rows) {
+      const { text, resealed } = await secretBox.openValue(row.payload)
+      // 系统密钥轮换时按新密钥重写这一行
+      if (resealed) {
+        try {
+          update.run(resealed, row.id)
+        } catch {
+          /* 重写失败不影响本次读取 */
+        }
+      }
       try {
-        result.push(JSON.parse(secretBox.open(row.payload)))
+        result.push(JSON.parse(text))
       } catch {
         /* 忽略损坏或解不开的记录 */
       }
@@ -92,11 +103,11 @@ function list() {
   }
 }
 
-function save(raw) {
+async function save(raw) {
   const entry = validate(raw)
   if (!entry) return { ok: false, error: '会话数据无效或超过大小限制' }
   try {
-    const database = open()
+    const database = await open()
     database.prepare(`
       INSERT INTO sessions (id, title, created_at, updated_at, payload)
       VALUES (?, ?, ?, ?, ?)
@@ -107,10 +118,10 @@ function save(raw) {
         payload = excluded.payload
     `).run(
       entry.id,
-      secretBox.seal(entry.title),
+      await secretBox.seal(entry.title),
       entry.createdAt,
       entry.updatedAt,
-      secretBox.seal(entry.payload),
+      await secretBox.seal(entry.payload),
     )
     database.prepare(`
       DELETE FROM sessions WHERE id NOT IN (
@@ -123,11 +134,12 @@ function save(raw) {
   }
 }
 
-function remove(id) {
+async function remove(id) {
   const value = String(id || '').trim()
   if (!value) return { ok: false, error: '缺少会话标识' }
   try {
-    open().prepare('DELETE FROM sessions WHERE id = ?').run(value)
+    const database = await open()
+    database.prepare('DELETE FROM sessions WHERE id = ?').run(value)
     return { ok: true }
   } catch (error) {
     return { ok: false, error: error.message }
