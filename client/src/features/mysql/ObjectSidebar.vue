@@ -13,6 +13,7 @@ import { settingsState } from '@/features/settings/useSettings'
 import ConnectionDetails from './ConnectionDetails.vue'
 import CreateDatabase from './CreateDatabase.vue'
 import DatabaseCharsetDialog from './DatabaseCharsetDialog.vue'
+import NewObjectDialog from './NewObjectDialog.vue'
 import NewViewDialog from './NewViewDialog.vue'
 import ObjectDefinitionDialog from './ObjectDefinitionDialog.vue'
 import ObjectNameDialog from './ObjectNameDialog.vue'
@@ -257,6 +258,21 @@ const newViewDialog = ref<{ open: boolean; connectionId: string; database: strin
   connectionId: '',
   database: '',
 })
+
+/** 可在对象树里直接新建的对象：例程 / 触发器 / 事件（仅 MySQL） */
+type CreatableType = 'procedure' | 'function' | 'trigger' | 'event'
+const CREATABLE_GROUP: Record<CreatableType, GroupId> = {
+  procedure: 'procedures',
+  function: 'functions',
+  trigger: 'triggers',
+  event: 'events',
+}
+const newObjectDialog = ref<{
+  open: boolean
+  connectionId: string
+  database: string
+  type: CreatableType
+}>({ open: false, connectionId: '', database: '', type: 'procedure' })
 
 const dbCharsetDialog = ref<{ open: boolean; connectionId: string; database: string }>({
   open: false,
@@ -1010,6 +1026,21 @@ async function onViewCreated(payload: { name: string }) {
   push(`已创建视图 ${payload.name}`, 'success')
 }
 
+function openNewObject(connection: ConnectionProfile, database: DatabaseView, type: CreatableType) {
+  newObjectDialog.value = { open: true, connectionId: connection.id, database: database.name, type }
+}
+
+/** 新建成功后刷新对象树，并展开对应的分组，让新对象立即可见 */
+async function onObjectCreated(payload: { type: CreatableType }) {
+  const dialog = newObjectDialog.value
+  if (!dialog.database) return
+  const key = keyOf(dialog.connectionId, dialog.database)
+  expanded.value = pushUnique(expanded.value, dialog.connectionId)
+  expandedDatabases.value = pushUnique(expandedDatabases.value, key)
+  expandedGroups.value = pushUnique(expandedGroups.value, groupKeyOf(key, CREATABLE_GROUP[payload.type]))
+  await workspace.loadDatabaseObjects(dialog.connectionId, dialog.database, true)
+}
+
 function openDbCharset(connection: ConnectionProfile, database: DatabaseView) {
   dbCharsetDialog.value = { open: true, connectionId: connection.id, database: database.name }
 }
@@ -1166,6 +1197,39 @@ function databaseMenuItems(connection: ConnectionProfile, database: DatabaseView
       disabled: !connected,
       action: () => openNewView(connection, database),
     },
+    // 例程 / 触发器 / 事件只有 MySQL 支持；SQLite 的触发器语法不同，走 SQL 编辑器
+    ...(connection.source === 'mysql'
+      ? [
+        {
+          key: 'new-procedure',
+          label: '新建存储过程',
+          icon: FileCode,
+          disabled: !connected,
+          action: () => openNewObject(connection, database, 'procedure'),
+        },
+        {
+          key: 'new-function',
+          label: '新建函数',
+          icon: Braces,
+          disabled: !connected,
+          action: () => openNewObject(connection, database, 'function'),
+        },
+        {
+          key: 'new-trigger',
+          label: '新建触发器',
+          icon: Zap,
+          disabled: !connected,
+          action: () => openNewObject(connection, database, 'trigger'),
+        },
+        {
+          key: 'new-event',
+          label: '新建事件',
+          icon: Clock,
+          disabled: !connected,
+          action: () => openNewObject(connection, database, 'event'),
+        },
+      ]
+      : []),
     { key: 'd0', label: '', divider: true },
     {
       key: 'db-charset',
@@ -1777,6 +1841,16 @@ function refreshActive() {
       :database="newViewDialog.database"
       @close="newViewDialog.open = false"
       @applied="onViewCreated"
+    />
+
+    <NewObjectDialog
+      v-if="newObjectDialog.connectionId"
+      :open="newObjectDialog.open"
+      :connection-id="newObjectDialog.connectionId"
+      :database="newObjectDialog.database"
+      :type="newObjectDialog.type"
+      @close="newObjectDialog.open = false"
+      @applied="onObjectCreated"
     />
 
     <DatabaseCharsetDialog

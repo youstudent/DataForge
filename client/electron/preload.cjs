@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('desktop', {
     objectDefinition: (id, payload) => ipcRenderer.invoke('db:object-definition', id, payload),
     createView: (id, payload) => ipcRenderer.invoke('db:create-view', id, payload),
     objectApply: (id, payload) => ipcRenderer.invoke('db:object-apply', id, payload),
+    createObject: (id, payload) => ipcRenderer.invoke('db:object-create', id, payload),
     objectDrop: (id, payload) => ipcRenderer.invoke('db:object-drop', id, payload),
     tableConvertCharsetPreview: (id, payload) => ipcRenderer.invoke('db:table-convert-charset-preview', id, payload),
     tableConvertCharsetApply: (id, payload) => ipcRenderer.invoke('db:table-convert-charset-apply', id, payload),

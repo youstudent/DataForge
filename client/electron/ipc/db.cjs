@@ -189,6 +189,12 @@ module.exports = function registerDbIpc(ctx) {
   handle('db:object-definition', (_event, id, payload) => driverOf(id).objectDefinition(id, payload))
   handle('db:create-view', (_event, id, payload) => driverOf(id).createView(id, payload))
   handle('db:object-apply', (_event, id, payload) => driverOf(id).objectApply(id, payload))
+  // 新建例程 / 触发器 / 事件只支持 MySQL 驱动；SQLite 的触发器语法不同，走 SQL 编辑器
+  handle('db:object-create', (_event, id, payload) => (
+    sqlite.has(id)
+      ? { ok: false, error: 'SQLite 暂不支持在对象树中新建对象，请使用 SQL 编辑器' }
+      : db.objectCreate(id, payload)
+  ))
   handle('db:object-drop', async (event, id, payload) => {
     const type = String((payload && payload.type) || '')
     const database = String((payload && payload.database) || '')

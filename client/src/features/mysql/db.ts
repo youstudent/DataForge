@@ -762,6 +762,7 @@ interface DesktopDbBridge {
   objectDefinition: (id: string, payload: { type: DbObjectType; database: string; name: string }) => Promise<DbObjectDefinitionResult>
   createView: (id: string, payload: { database: string; name: string; select: string }) => Promise<DbDdlResult>
   objectApply: (id: string, payload: { type: DbObjectType; database: string; name: string; sql: string }) => Promise<DbDdlResult>
+  createObject: (id: string, payload: { type: DbObjectType; database: string; sql: string }) => Promise<DbDdlResult>
   objectDrop: (id: string, payload: { type: DbObjectType; database: string; name: string }) => Promise<DbDdlResult>
   tableConvertCharsetPreview: (id: string, payload: DbTableConvertCharsetPayload) => Promise<DbTableConvertCharsetResult>
   tableConvertCharsetApply: (id: string, payload: DbTableConvertCharsetPayload) => Promise<DbTableConvertCharsetResult>
@@ -1435,6 +1436,18 @@ export async function dbObjectApply(
     return await bridge.objectApply(connectionId, payload)
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : '保存对象定义失败' }
+  }
+}
+
+export async function dbObjectCreate(
+  connectionId: string,
+  payload: { type: DbObjectType; database: string; sql: string },
+): Promise<DbDdlResult> {
+  if (!bridge) return EMPTY_DDL
+  try {
+    return await bridge.createObject(connectionId, payload)
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '新建对象失败' }
   }
 }
 

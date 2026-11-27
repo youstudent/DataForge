@@ -26,7 +26,7 @@ const EXPECTED = [
   'csv:pick', 'csv:preview', 'csv:release',
   'db:character-sets', 'db:connect', 'db:create-view', 'db:database-charset-apply',
   'db:database-charset-preview', 'db:databases', 'db:disconnect', 'db:drop-database',
-  'db:object-apply', 'db:object-definition', 'db:object-drop', 'db:objects',
+  'db:object-apply', 'db:object-create', 'db:object-definition', 'db:object-drop', 'db:objects',
   'db:query-cancel', 'db:query-start', 'db:redis-key-action', 'db:redis-key-meta', 'db:redis-key-value',
   'db:redis-select', 'db:redis-stream-start', 'db:redis-stream-stop',
   'db:table-action', 'db:table-commit', 'db:table-convert-charset-apply', 'db:table-convert-charset-preview',

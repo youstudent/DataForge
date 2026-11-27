@@ -48,6 +48,10 @@ const ERROR_MESSAGES = {
   ER_SP_DOES_NOT_EXIST: '存储过程或函数不存在',
   ER_TRG_DOES_NOT_EXIST: '触发器不存在',
   ER_EVENT_DOES_NOT_EXIST: '事件不存在',
+  ER_SP_ALREADY_EXISTS: '同名存储过程或函数已存在',
+  ER_TRG_ALREADY_EXISTS: '同名触发器已存在',
+  ER_EVENT_ALREADY_EXISTS: '同名事件已存在',
+  ER_SPECIFIC_ACCESS_DENIED_ERROR: '当前账号没有执行该操作的权限',
   ER_LOCK_WAIT_TIMEOUT: '等待行锁超时，可能与其他会话冲突，请重试',
   ER_LOCK_DEADLOCK: '检测到死锁，事务已回滚，请重试',
   ER_ROW_IS_REFERENCED_2: '该记录被其他表引用，无法删除',
@@ -2752,6 +2756,45 @@ async function createView(connectionId, payload) {
   }
 }
 
+/** 新建对象只接受例程 / 触发器 / 事件；表与视图走各自的入口 */
+const CREATE_OBJECT_TYPES = new Set(['procedure', 'function', 'trigger', 'event'])
+
+/**
+ * 校验新建对象的定义：类型与 CREATE 关键字必须一致，
+ * 避免把改表、删库之类的语句塞进「新建过程」入口执行。
+ */
+function validateObjectCreate(type, sql) {
+  if (!CREATE_OBJECT_TYPES.has(type)) {
+    throw new Error('该类型请使用对应的新建入口（表用表设计器，视图用新建视图）')
+  }
+  const text = String(sql || '').trim()
+  if (!text) throw new Error('定义内容为空')
+  if (!/^create\b/i.test(text)) throw new Error('定义需要以 CREATE 开头')
+  const keyword = OBJECT_KEYWORDS[type]
+  // 允许 CREATE DEFINER = `user`@`host` PROCEDURE ... 这种带定义者的写法
+  const pattern = new RegExp(`^create\\s+(?:definer\\s*=\\s*\\S+\\s+)?${keyword}\\b`, 'i')
+  if (!pattern.test(text)) {
+    throw new Error(`未能识别为 CREATE ${keyword} 语句，请检查对象类型与定义`)
+  }
+  return text
+}
+
+/** 新建例程 / 触发器 / 事件：单条 CREATE 语句，同名对象由服务端报错，不会覆盖已有定义 */
+async function objectCreate(connectionId, payload) {
+  try {
+    const entry = requireEntry(connectionId)
+    const options = payload || {}
+    const type = objectTypeOf(options.type)
+    const sql = validateObjectCreate(type, options.sql)
+    const database = designName(options.database, '数据库')
+    guardSystemDatabase(database)
+    const result = await runDdl(entry, [sql], database)
+    return { ...result, sql }
+  } catch (error) {
+    return fail(error)
+  }
+}
+
 /** 保存对象定义：视图用 CREATE OR REPLACE，例程/触发器/事件先 DROP 再 CREATE */
 async function objectApply(connectionId, payload) {
   try {
@@ -3534,7 +3577,7 @@ module.exports = {
   /** SSH 隧道能力供 Redis 驱动复用 */
   openTunnel, forwardTo,
   tableAction, dropDatabase, databaseCharsetPreview, databaseCharsetApply,
-  objectDefinition, createView, objectApply, dropObject,
+  objectDefinition, createView, objectApply, objectCreate, dropObject,
   isResultSet, isMultiResult, listObjects, listDatabases, characterSets, tableMeta, tablePage, tableStructure, tableDesignPreview, tableDesignApply, tableCommit,
   tableConvertCharsetPreview, tableConvertCharsetApply, tableImport, tableExportStream,
 }
@@ -3548,6 +3591,7 @@ module.exports.__testing = {
   normalizeDesignColumn, normalizeDesignPayload, currentDesignColumn, designSignature,
   designIndexDefinition, designCheckDefinition, designForeignKeyDefinition,
   buildCreatePlan, buildAlterPlan,
+  validateObjectCreate,
 }
 
 
