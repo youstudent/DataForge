@@ -35,10 +35,11 @@ const typeLabel = computed(() => ({
 const destructive = computed(() => props.type !== 'view')
 const dirty = computed(() => sql.value.trim() !== original.value.trim())
 
+// immediate：父组件 v-if 挂载时 open 已为 true，需要立即读取定义
 watch(() => props.open, value => {
   if (!value) return
   void load()
-})
+}, { immediate: true })
 
 async function load() {
   loading.value = true

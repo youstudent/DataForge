@@ -21,9 +21,10 @@ const error = ref('')
 const copied = ref(false)
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 
+// immediate：父组件用 v-if 挂载本组件时 open 已经是 true，必须立即加载一次
 watch(() => props.open, value => {
   if (value) void load()
-})
+}, { immediate: true })
 
 async function load() {
   loading.value = true

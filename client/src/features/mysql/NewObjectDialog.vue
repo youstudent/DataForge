@@ -84,6 +84,7 @@ function validate(text: string) {
   return ''
 }
 
+// immediate：父组件 v-if 挂载时 open 已为 true，需要立即填入模板
 watch(() => props.open, async value => {
   if (!value) return
   sql.value = templateOf(props.type, props.database)
@@ -92,7 +93,7 @@ watch(() => props.open, async value => {
   await nextTick()
   editor.value?.focus()
   editor.value?.setSelectionRange(0, 0)
-})
+}, { immediate: true })
 
 watch(() => props.type, () => {
   if (props.open) sql.value = templateOf(props.type, props.database)
