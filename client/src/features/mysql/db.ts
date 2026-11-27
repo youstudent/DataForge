@@ -1,5 +1,6 @@
-export interface DbColumn { name: string; type: string }
-export type DbCell = string | number | null
+import { toPlain } from '@/lib/ipc'
+
+export interface DbColumn { name: string; type: string }export type DbCell = string | number | null
 
 export interface DbProfile {
   id: string
@@ -1038,6 +1039,7 @@ function plainStructure(structure: DbTableStructure): DbTableStructure {
       ...index,
       columns: index.columns.map(column => ({ ...column })),
     })),
+    checks: (structure.checks ?? []).map(check => ({ ...check })),
     foreignKeys: structure.foreignKeys.map(foreign => ({
       ...foreign,
       columns: [...foreign.columns],
@@ -1047,7 +1049,7 @@ function plainStructure(structure: DbTableStructure): DbTableStructure {
 }
 
 function plainDesignPayload(payload: DbTableDesignPayload): DbTableDesignPayload {
-  return {
+  return toPlain({
     connectionId: payload.connectionId,
     database: payload.database,
     table: payload.table,
@@ -1091,7 +1093,7 @@ function plainDesignPayload(payload: DbTableDesignPayload): DbTableDesignPayload
     originalColumns: [...(payload.originalColumns ?? [])],
     originalIndexes: [...(payload.originalIndexes ?? [])],
     originalStructure: payload.originalStructure ? plainStructure(payload.originalStructure) : null,
-  }
+  })
 }
 
 export async function dbTableDesignPreview(payload: DbTableDesignPayload): Promise<DbTableDesignResult> {
@@ -1117,7 +1119,7 @@ export async function dbTableDesignApply(
 }
 
 function plainSqliteDesign(payload: DbSqliteDesignPayload): DbSqliteDesignPayload {
-  return {
+  return toPlain({
     connectionId: payload.connectionId,
     database: payload.database,
     table: payload.table,
@@ -1132,7 +1134,7 @@ function plainSqliteDesign(payload: DbSqliteDesignPayload): DbSqliteDesignPayloa
       unique: Boolean(column.unique),
       defaultValue: column.defaultValue ?? '',
     })),
-  }
+  })
 }
 
 /** SQLite 建表 / 改表结构：由主进程生成并校验 DDL */
