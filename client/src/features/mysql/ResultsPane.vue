@@ -304,11 +304,11 @@ async function copyResult() {
             @select="workspace.selectRawRow"
             @sort="workspace.sortTable"
           />
-          <div v-else class="workspace-empty">{{ emptyHint }}</div>
+          <div v-else class="workspace-empty" role="status">{{ emptyHint }}</div>
         </template>
 
         <ul v-else class="message-list">
-          <li v-if="!workspace.messages.length" class="workspace-empty">暂无消息，执行查询后会记录在此</li>
+          <li v-if="!workspace.messages.length" class="workspace-empty" role="status">暂无消息，执行查询后会记录在此</li>
           <li v-for="(message, index) in workspace.messages" :key="index" class="message-item" :class="'is-' + message.level" :title="message.text">
             <span class="message-time">{{ message.time }}</span>
             <span class="message-dot" />

@@ -242,6 +242,8 @@ function onUseSql(sql: string) {
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && view.value !== 'workspace') {
+    // 弹层/对话框已经消费了 Escape（preventDefault），不再顺带切回工作区
+    if (event.defaultPrevented) return
     backToWorkspace()
     return
   }
@@ -350,7 +352,7 @@ onBeforeUnmount(() => {
               <ResultsPane />
             </template>
             <ResultsPane v-else-if="workspace.activeTab" />
-            <div v-else class="workspace-empty">没有打开的标签，按 {{ shortcut('⌘T') }} 新建查询</div>
+            <div v-else class="workspace-empty" role="status">没有打开的标签，按 {{ shortcut('⌘T') }} 新建查询</div>
           </main>
 
           <AiPanel v-if="workspace.aiOpen" @close="workspace.aiOpen = false" @open-settings="openSettings" />

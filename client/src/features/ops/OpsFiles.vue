@@ -349,7 +349,7 @@ onBeforeUnmount(() => {
         placeholder="文件夹名称"
         aria-label="文件夹名称"
         @keydown.enter="submitMkdir"
-        @keydown.esc="mkdirOpen = false"
+        @keydown.esc.prevent="mkdirOpen = false"
       />
       <button class="mini-btn" type="button" title="确定" @click="submitMkdir"><Check :size="12" :stroke-width="1.8" /></button>
       <button class="mini-btn" type="button" title="取消" @click="mkdirOpen = false"><X :size="12" :stroke-width="1.8" /></button>

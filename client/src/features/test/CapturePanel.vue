@@ -368,7 +368,7 @@ onBeforeUnmount(() => {
             aria-label="监听端口"
             @blur="commitPort"
             @keydown.enter="commitPort"
-            @keydown.esc="cancelEditPort"
+            @keydown.esc.prevent="cancelEditPort"
           />
         </template>
         <button v-else class="cap-host" type="button" :title="`点击修改监听端口（当前 ${address}:${port}）`" @click="startEditPort">

@@ -102,7 +102,7 @@ function run(item: ContextItem) {
       class="ctx-layer"
       @mousedown.self="emit('close')"
       @contextmenu.prevent="emit('close')"
-      @keydown.esc="emit('close')"
+      @keydown.esc.prevent="emit('close')"
       @keydown="onKeydown"
     >
       <div ref="panel" class="ctx-menu" role="menu" :style="{ left: left + 'px', top: top + 'px' }">

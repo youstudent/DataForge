@@ -108,7 +108,7 @@ onBeforeUnmount(() => observer?.disconnect())
     </div>
 
     <div ref="viewport" class="vgrid-viewport" @scroll="onScroll">
-      <div v-if="!total && keyword.trim()" class="vgrid-empty">没有匹配“{{ keyword.trim() }}”的行</div>
+      <div v-if="!total && keyword.trim()" class="vgrid-empty" role="status">没有匹配“{{ keyword.trim() }}”的行</div>
       <div class="vgrid-canvas" :style="{ height: total * 32 + 'px' }">
         <div class="vgrid-window" :style="{ transform: `translateY(${start * 32}px)` }">
           <div

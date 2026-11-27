@@ -16,6 +16,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
 
 const confirmButton = ref<HTMLButtonElement>()
+const dialog = ref<HTMLElement>()
+/** 打开前的焦点位置，关闭后还原，键盘用户不会丢失上下文 */
+let lastFocused: HTMLElement | null = null
 
 function close() {
   open.value = false
@@ -27,16 +30,44 @@ function confirm() {
   emit('confirm')
 }
 
+function focusables() {
+  return Array.from(dialog.value?.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+  ) ?? [])
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (!open.value) return
   if (event.key === 'Escape') {
     event.preventDefault()
     close()
+    return
+  }
+  // Tab 在弹框内循环，避免焦点跑到背后的页面上
+  if (event.key === 'Tab') {
+    const list = focusables()
+    if (!list.length) return
+    const first = list[0]
+    const last = list[list.length - 1]
+    const active = document.activeElement as HTMLElement | null
+    const inside = Boolean(active && dialog.value?.contains(active))
+    if (event.shiftKey && (!inside || active === first)) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (!inside || active === last)) {
+      event.preventDefault()
+      first.focus()
+    }
   }
 }
 
 watch(open, async value => {
-  if (!value) return
+  if (!value) {
+    lastFocused?.focus?.()
+    lastFocused = null
+    return
+  }
+  lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
   await new Promise(resolve => window.setTimeout(resolve, 20))
   confirmButton.value?.focus()
 })
@@ -49,7 +80,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown))
   <Teleport to="body">
     <Transition name="fade">
       <div v-if="open" class="confirm-scrim" @mousedown.self="close">
-        <div class="confirm" role="alertdialog" aria-modal="true" :aria-label="props.title">
+        <div ref="dialog" class="confirm" role="alertdialog" aria-modal="true" :aria-label="props.title">
           <button class="confirm-close" type="button" title="关闭" aria-label="关闭" @click="close">
             <X :size="12" :stroke-width="1.9" />
           </button>

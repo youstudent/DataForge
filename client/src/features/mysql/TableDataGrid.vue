@@ -1322,7 +1322,7 @@ function reloadMetaIfMissing() {
       </tbody>
     </table>
 
-    <p v-if="!displayRows.length" class="tdg-empty">
+    <p v-if="!displayRows.length" class="tdg-empty" role="status">
       {{ canEdit ? '当前页没有数据，可点击「新增行」开始录入' : '当前页没有数据' }}
     </p>
 
