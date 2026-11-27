@@ -3,6 +3,7 @@ const {
 } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
+const os = require('node:os')
 const { pathToFileURL } = require('node:url')
 const db = require('./db.cjs')
 const redis = require('./redis.cjs')
@@ -18,12 +19,15 @@ const confirmWindow = require('./confirm-window.cjs')
 const appUrls = require('./app-url.cjs')
 
 const APP_ID = 'com.mysqlworkbench.client'
+/** E2E 冒烟模式：沿用生产加载路径（自定义协议 + dist），但使用独立的临时 userData */
+const IS_SMOKE = process.env.DATAFORGE_SMOKE === '1'
+if (IS_SMOKE) app.setPath('userData', path.join(os.tmpdir(), `dataforge-smoke-${process.pid}`))
 /** 打包版只加载应用自身页面：自定义协议比 file:// 更容易做精确校验 */
 const { APP_SCHEME, APP_HOST, APP_ENTRY, DEV_URL } = appUrls
 /** 主进程确认窗口的本地页面地址：全局导航拦截要放行它自己 */
 const CONFIRM_PAGE_URL = pathToFileURL(path.join(__dirname, 'confirm.html')).href
-const isAppUrl = raw => appUrls.isAppUrl(raw, app.isPackaged)
-const isAppOrigin = raw => appUrls.isAppOrigin(raw, app.isPackaged)
+const isAppUrl = raw => appUrls.isAppUrl(raw, app.isPackaged || IS_SMOKE)
+const isAppOrigin = raw => appUrls.isAppOrigin(raw, app.isPackaged || IS_SMOKE)
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -357,7 +361,7 @@ function createWindow() {
     mainWindow = null
   })
 
-  if (app.isPackaged) {
+  if (app.isPackaged || IS_SMOKE) {
     mainWindow.loadURL(APP_ENTRY)
   } else {
     mainWindow.loadURL(DEV_URL)
@@ -430,7 +434,7 @@ require('./ipc/ai.cjs')(ipcContext)
 require('./ipc/net.cjs')(ipcContext)
 app.whenReady().then(() => {
   app.setAppUserModelId(APP_ID)
-  if (app.isPackaged) {
+  if (app.isPackaged || IS_SMOKE) {
     registerAppProtocol()
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null)
   }
@@ -440,6 +444,7 @@ app.whenReady().then(() => {
   void systemProxy.restoreFromCrash()
   createWindow()
   applySettings()
+  if (IS_SMOKE) void require('./smoke.cjs').run(mainWindow)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
