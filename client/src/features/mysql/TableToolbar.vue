@@ -5,14 +5,17 @@ import { confirmDialog } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import {
   dbTableAction,
+  dbTableExport,
   dbTablePage,
   exportCancel,
   exportChunk,
   exportEnd,
   exportStart,
   hasDesktopExport,
+  onTableExportProgress,
   type ExportFormat,
 } from './db'
+import { cancelTask, createTaskId } from '@/lib/tasks'
 import ExportMenu from './ExportMenu.vue'
 import TableImportDialog from './TableImportDialog.vue'
 import { useWorkspace, type TableFilter } from './workspace'
@@ -28,6 +31,8 @@ const exporting = ref(false)
 const exportProgress = ref(0)
 const exportTotal = ref(0)
 const exportToken = ref('')
+/** 游标导出任务标识：与分页导出的文件令牌分开管理 */
+const exportTaskId = ref('')
 let exportCancelled = false
 const isDataView = computed(() => tab.value?.view !== 'structure')
 const resultColumns = computed(() => workspace.rawResult?.columns ?? [])
@@ -379,6 +384,59 @@ async function exportFullTable(format: ExportFormat = 'csv') {
   // 与网格所见一致：带上当前筛选与排序，导出时排除用户隐藏的列
   const hidden = new Set(current.hiddenColumns ?? [])
   const hasFilters = (current.filters ?? []).length > 0
+
+  // MySQL 走服务端游标：主进程一条 SELECT 流式读取并直接写文件
+  if (!isSqlite.value) {
+    const sourceColumns = resultColumns.value.length ? resultColumns.value : (current.meta?.columns ?? [])
+    const columns = sourceColumns
+      .filter(column => !hidden.has(column.name))
+      .map(column => column.name)
+    if (!columns.length) {
+      push('所有列都被隐藏，没有可导出的内容', 'error')
+      return
+    }
+
+    exporting.value = true
+    exportCancelled = false
+    exportProgress.value = 0
+    exportTotal.value = 0
+    const taskId = createTaskId('table-export')
+    exportTaskId.value = taskId
+    const unsubscribe = onTableExportProgress(payload => {
+      if (payload.taskId === taskId) exportProgress.value = payload.rows
+    })
+    try {
+      const result = await dbTableExport({
+        connectionId: current.connectionId ?? '',
+        database: current.database ?? '',
+        table: current.table,
+        columns,
+        filters: current.filters ?? [],
+        orderBy: current.orderBy,
+        format,
+        fileName: `${safeName}-${Date.now()}.${format}`,
+        title: hasFilters ? `导出筛选结果 ${label}` : `导出全表 ${label}`,
+        requestId: taskId,
+      })
+      if (result.canceled || exportCancelled) {
+        push('已取消导出', 'warning')
+        return
+      }
+      if (!result.ok) {
+        push(result.error ?? '导出失败', 'error')
+        return
+      }
+      const scope = hasFilters ? '已导出筛选结果' : '已导出'
+      const truncated = result.truncated ? `（${result.truncated} 个超长单元格已截断）` : ''
+      push(`${scope} ${(result.count ?? exportProgress.value).toLocaleString('en-US')} 行 ${label}${truncated} 至 ${result.path}`, 'success')
+    } finally {
+      unsubscribe()
+      exportTaskId.value = ''
+      exporting.value = false
+    }
+    return
+  }
+
   const pageSize = 1000
 
   exporting.value = true
@@ -477,7 +535,8 @@ async function exportFullTable(format: ExportFormat = 'csv') {
 
 async function cancelExport() {
   exportCancelled = true
-  if (exportToken.value) await exportCancel(exportToken.value)
+  if (exportTaskId.value) await cancelTask(exportTaskId.value)
+  else if (exportToken.value) await exportCancel(exportToken.value)
   push('正在取消导出…', 'warning')
 }
 

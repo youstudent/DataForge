@@ -554,6 +554,86 @@ async function tablePage(payload) {
   }
 }
 
+/**
+ * 服务端游标导出：用一条 SELECT 流式读取整表，按批交给调用方写文件。
+ * 相比按页查询可以避免 OFFSET 反复扫描，也不会把整表读进内存。
+ */
+async function tableExportStream(payload, op = {}, onBatch) {
+  const options = payload || {}
+  const entry = entries.get(options.connectionId)
+  if (!entry) return { ok: false, error: '连接已断开，请重新连接' }
+  if (!options.database || !options.table) return { ok: false, error: '缺少数据库或表名' }
+  if (typeof onBatch !== 'function') return { ok: false, error: '导出会话无效' }
+
+  const started = Date.now()
+  const task = taskContext(op)
+  let session = null
+  try {
+    const meta = await cachedTableMeta(entry, options.database, options.table)
+    const allowed = new Set(meta.columns.map(column => column.name))
+    const requested = Array.isArray(options.columns) ? options.columns.map(String) : []
+    const columns = (requested.length
+      ? requested.filter(name => allowed.has(name))
+      : meta.columns.map(column => column.name))
+    if (!columns.length) throw new Error('没有可导出的列')
+
+    const where = buildFilters(options.filters, allowed)
+    const order = buildOrderBy(options.orderBy, meta)
+    const sql = `SELECT ${columns.map(quoteIdent).join(', ')} FROM ${quoteIdent(options.database)}.${quoteIdent(options.table)}${where.sql}${order.sql}`
+
+    session = await openSession(
+      { ...entry.profile, database: options.database },
+      entry.password,
+      false,
+      entry.sshPassword,
+      entry.timeout,
+    )
+    const threadId = session.connection.threadId
+    task.setCancel(() => {
+      // 先尝试从独立会话 KILL QUERY，再断开流式连接，确保服务端停止扫描
+      void killQueryThread(entry, threadId)
+      try {
+        session?.connection.destroy()
+      } catch {
+        /* 已关闭 */
+      }
+    })
+
+    let count = 0
+    let batch = []
+    const flush = async () => {
+      if (!batch.length) return
+      task.check('导出已取消')
+      await onBatch(batch)
+      count += batch.length
+      batch = []
+      task.report({ rows: count })
+    }
+
+    const stream = session.connection.connection
+      .query({ sql, values: where.params, rowsAsArray: true })
+      .stream({ highWaterMark: 32 })
+    for await (const row of stream) {
+      if (task.signal.cancelled) break
+      batch.push(row.map(normalizeValue))
+      if (batch.length >= 500) await flush()
+    }
+    if (!task.signal.cancelled) await flush()
+    if (task.signal.cancelled) return { ok: false, canceled: true, error: '导出已取消', count }
+    return { ok: true, count, elapsed: `${Date.now() - started} ms` }
+  } catch (error) {
+    if (task.signal.cancelled || (error && error.cancelled)) {
+      return { ok: false, canceled: true, error: '导出已取消' }
+    }
+    return fail(error)
+  } finally {
+    if (session) {
+      try { await session.connection.end() } catch { /* 已在取消时断开 */ }
+      try { session.ssh && session.ssh.end() } catch { /* ignore */ }
+    }
+  }
+}
+
 /** 读取表/视图完整结构：字段、索引、外键 */
 async function fetchTableStructure(connection, database, table) {
   const [tableRows] = await connection.query(
@@ -3456,7 +3536,7 @@ module.exports = {
   tableAction, dropDatabase, databaseCharsetPreview, databaseCharsetApply,
   objectDefinition, createView, objectApply, dropObject,
   isResultSet, isMultiResult, listObjects, listDatabases, characterSets, tableMeta, tablePage, tableStructure, tableDesignPreview, tableDesignApply, tableCommit,
-  tableConvertCharsetPreview, tableConvertCharsetApply, tableImport,
+  tableConvertCharsetPreview, tableConvertCharsetApply, tableImport, tableExportStream,
 }
 
 /**

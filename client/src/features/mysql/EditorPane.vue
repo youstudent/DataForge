@@ -177,6 +177,12 @@ async function openSql() {
   push(result.reason, result.ok ? 'success' : 'error')
 }
 
+/** 选择 SQL 文件并直接执行，用于恢复备份或批量导入 */
+async function importSqlFile() {
+  const result = await workspace.runSqlFileScript()
+  push(result.reason, result.ok ? 'success' : 'error')
+}
+
 async function saveSql(saveAs = false) {
   const result = await workspace.saveActiveSqlFile(saveAs)
   push(result.reason, result.ok ? 'success' : 'error')
@@ -245,6 +251,11 @@ const moreItems = computed<MenuItem[]>(() => [
     action: explain,
   },
   { label: '打开 SQL 文件…', hint: shortcut('⌘O'), action: openSql },
+  {
+    label: '执行 SQL 文件（导入）…',
+    disabled: isRedis.value || workspace.running || workspace.activeConnection?.status !== 'connected',
+    action: importSqlFile,
+  },
   {
     label: '保存 SQL 文件',
     hint: shortcut('⌘S'),

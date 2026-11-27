@@ -1104,17 +1104,14 @@ body.is-resizing-sidebar .sidebar-resizer i { opacity: 1; }
 }
 .table-toolbar-main {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 10px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  gap: 4px 6px;
+  min-height: 32px;
+  padding: 4px 10px;
   font-size: calc(10.5px * var(--fs-scale));
   white-space: nowrap;
 }
-.table-toolbar-main::-webkit-scrollbar { display: none; }
 .table-view-tabs {
   display: inline-flex;
   flex: 0 0 auto;

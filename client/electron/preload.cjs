@@ -32,6 +32,12 @@ contextBridge.exposeInMainWorld('desktop', {
     },
     tableMeta: (id, database, table) => ipcRenderer.invoke('db:table-meta', id, database, table),
     tablePage: payload => ipcRenderer.invoke('db:table-page', payload),
+    tableExport: payload => ipcRenderer.invoke('db:table-export', payload),
+    onExportProgress: callback => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on('db:export-progress', listener)
+      return () => ipcRenderer.removeListener('db:export-progress', listener)
+    },
     tableStructure: (id, database, table) => ipcRenderer.invoke('db:table-structure', id, database, table),
     tableDesignPreview: payload => ipcRenderer.invoke('db:table-design-preview', payload),
     tableDesignApply: payload => ipcRenderer.invoke('db:table-design-apply', payload),

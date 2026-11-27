@@ -617,6 +617,46 @@ handle('db:table-import', (event, payload) => {
 /** 取消长任务：CSV 导入、字符集转换、表结构变更 */
 handle('task:cancel', (_event, taskId) => cancelTask(taskId))
 
+/**
+ * 服务端游标导出：主进程一次 SELECT 流式读取并直接写文件，
+ * 渲染层只负责进度展示与取消，避免按页往返。
+ */
+handle('db:table-export', async (event, payload = {}) => {
+  const options = payload || {}
+  const driver = driverOf(options.connectionId)
+  if (typeof driver.tableExportStream !== 'function') {
+    return { ok: false, error: '当前连接类型不支持游标导出' }
+  }
+  const started = await exporter.start(BrowserWindow.fromWebContents(event.sender), {
+    format: options.format,
+    columns: options.columns,
+    fileName: options.fileName,
+    title: options.title,
+  })
+  if (!started.ok || !started.token) return started
+
+  const task = createTask(event, 'db:export-progress', options.requestId)
+  task.setCancel(() => { void exporter.cancel(started.token) })
+  try {
+    const result = await driver.tableExportStream(options, task, async rows => {
+      const written = await exporter.chunk(started.token, rows)
+      if (!written.ok) throw new Error(written.error || '写入导出文件失败')
+    })
+    if (!result.ok) {
+      await exporter.cancel(started.token)
+      return result
+    }
+    const done = await exporter.end(started.token)
+    if (!done.ok) return done
+    return { ...done, elapsed: result.elapsed, database: options.database, table: options.table }
+  } catch (error) {
+    await exporter.cancel(started.token)
+    return { ok: false, error: error.message }
+  } finally {
+    task.done()
+  }
+})
+
 handle('csv:pick', async (_event, payload = {}) => {
   const format = importSource.normalizeFormat(payload && payload.format)
   const filters = format === 'xlsx'

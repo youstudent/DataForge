@@ -692,6 +692,37 @@ export interface ExportEndResult {
   error?: string
 }
 
+export interface DbTableExportPayload {
+  connectionId: string
+  database: string
+  table: string
+  /** 要导出的列（与网格可见列一致），服务端按此顺序 SELECT */
+  columns: string[]
+  filters?: DbTableFilter[]
+  orderBy?: DbTableOrder | DbTableOrder[] | null
+  format: ExportFormat
+  fileName: string
+  title: string
+  /** 长任务标识，用于订阅进度与取消 */
+  requestId: string
+}
+
+export interface DbTableExportProgress {
+  taskId: string
+  rows: number
+}
+
+export interface DbTableExportResult {
+  ok: boolean
+  canceled?: boolean
+  path?: string
+  count?: number
+  /** 超长单元格被截断的数量（Excel） */
+  truncated?: number
+  elapsed?: string
+  error?: string
+}
+
 interface DesktopDbBridge {
   test: (profile: DbProfile, password: string, sshPassword?: string) => Promise<DbTestResult>
   connect: (id: string, profile: DbProfile, password: string, sshPassword?: string) => Promise<DbConnectResult>
@@ -714,6 +745,8 @@ interface DesktopDbBridge {
   onRedisStream: (callback: (payload: DbRedisStreamBatch) => void) => () => void
   tableMeta: (id: string, database: string, table: string) => Promise<DbTableMetaResult>
   tablePage: (payload: DbTablePagePayload) => Promise<DbTablePageResult>
+  tableExport?: (payload: DbTableExportPayload) => Promise<DbTableExportResult>
+  onExportProgress?: (callback: (payload: DbTableExportProgress) => void) => () => void
   tableStructure: (id: string, database: string, table: string) => Promise<DbTableStructureResult>
   tableDesignPreview: (payload: DbTableDesignPayload) => Promise<DbTableDesignResult>
   tableDesignApply: (payload: DbTableDesignPayload & { applyToken?: string; requestId?: string }) => Promise<DbTableDesignResult>
@@ -1303,6 +1336,21 @@ export async function exportEnd(token: string) {
 /** 订阅字符集转换进度，返回取消订阅函数 */
 export function onConvertProgress(callback: (payload: DbTaskProgress) => void): () => void {
   return bridge?.onConvertProgress?.(callback) ?? (() => {})
+}
+
+/** 全表游标导出：主进程流式读取并写文件，渲染层只订阅进度 */
+export async function dbTableExport(payload: DbTableExportPayload): Promise<DbTableExportResult> {
+  if (!bridge?.tableExport) return { ok: false, error: '当前环境不支持游标导出' }
+  try {
+    return await bridge.tableExport(payload)
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '导出失败' }
+  }
+}
+
+/** 订阅游标导出进度，返回取消订阅函数 */
+export function onTableExportProgress(callback: (payload: DbTableExportProgress) => void): () => void {
+  return bridge?.onExportProgress?.(callback) ?? (() => {})
 }
 
 /** 订阅表结构变更进度，返回取消订阅函数 */

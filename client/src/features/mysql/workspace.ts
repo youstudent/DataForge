@@ -2131,6 +2131,68 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     return { ok: true, reason: `已打开 ${file.name}` }
   }
 
+  /**
+   * 选择 SQL 文件并直接执行（导入备份 / 批量初始化）：
+   * 内容放进新的查询标签，不覆盖当前编辑器；逐条执行并按条记录结果，可随时取消。
+   */
+  async function runSqlFileScript(): Promise<RunOutcome> {
+    const connection = activeConnection.value
+    if (!connection) return { ok: false, reason: '请先连接数据库' }
+    if (connection.source === 'redis') return { ok: false, reason: 'Redis 连接不支持导入 SQL 文件' }
+    if (connection.status !== 'connected') return { ok: false, reason: '连接已断开，请重新连接后再导入' }
+    if (!hasDesktopDb) return { ok: false, reason: '当前环境不支持数据库连接，请使用桌面端（Electron）运行' }
+    if (activeSession.value?.running) return { ok: false, reason: '当前标签正在执行，请稍候' }
+
+    const picked = await openSqlFile()
+    if (!picked.ok) {
+      if (picked.canceled) return { ok: true, reason: '已取消导入' }
+      return { ok: false, reason: picked.error ?? '打开 SQL 文件失败' }
+    }
+    const content = picked.content ?? ''
+    if (!content.trim()) return { ok: false, reason: 'SQL 文件没有内容' }
+    const split = splitSqlStatements(content)
+    if (split.error) {
+      return {
+        ok: false,
+        reason: `SQL 切分失败：${split.error}${split.errorLine ? `（第 ${split.errorLine} 行）` : ''}`,
+      }
+    }
+    if (!split.statements.length) return { ok: false, reason: 'SQL 文件没有可执行的语句' }
+
+    const name = picked.name || '未命名.sql'
+    if (settingsState.confirmWrites && split.statements.some(item => /(^|[\s;(])(update|delete|insert|replace|drop|truncate|alter|create|rename|grant|revoke|load)\s/i.test(item.sql))) {
+      const ok = await confirmDialog({
+        title: '确认导入 SQL 文件',
+        description: `将执行「${name}」中的 ${split.statements.length} 条语句，其中包含写操作，可能修改数据或表结构。`,
+        detail: `目标：${connection.name}${activeDatabase.value ? ' / ' + activeDatabase.value : ''}`,
+        confirmLabel: '开始导入',
+        tone: 'danger',
+      })
+      if (!ok) return { ok: true, reason: '已取消导入' }
+    }
+
+    const id = 'query-' + (++queryNumber)
+    const importTab: QueryTab = {
+      id,
+      kind: 'query',
+      title: `导入 · ${name}`,
+      sql: content,
+      dirty: false,
+      connectionId: connection.id,
+      database: activeDatabase.value || undefined,
+      fileName: name,
+      result: createResult(name),
+    }
+    tabs.value.push(importTab)
+    selectTab(id)
+    importTab.result.messages.unshift({
+      time: now(),
+      level: 'info',
+      text: `开始导入 ${name} · ${split.statements.length} 条语句`,
+    })
+    return execute(content)
+  }
+
   /** 保存当前查询；saveAs 为 true 或没有关联文件时弹出另存为对话框 */
   async function saveActiveSqlFile(saveAs = false): Promise<RunOutcome> {
     const tab = activeQuery.value
@@ -2474,7 +2536,7 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     tableDraftSummary, tableHasDraft, setDraftCell, toggleDraftDelete, undoDraftRow,
     addDraftInsert, setDraftInsertCell, removeDraftInsert, discardDraft, previewTableDraftSql, commitTableDraft,
     updateSql, formatActiveSql, clearActiveSql, resetActiveSql, runQuery, execute,
-    openSqlFileToTab, openSqlText, saveActiveSqlFile, explainActive, clearHistory,
+    openSqlFileToTab, runSqlFileScript, openSqlText, saveActiveSqlFile, explainActive, clearHistory,
     cancelQuery, runTransaction, setPageSize, selectRawRow, setResultTab, setActiveSet,
     activateConnection, focusConnection,
     saveConnection, connectConnection, requestDisconnectConnection, disconnectConnection, removeConnection, forgetDatabase, hydrateConnections,
