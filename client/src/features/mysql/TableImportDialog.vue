@@ -4,7 +4,7 @@ import { useToast } from '@/composables/useToast'
 import { cancelTask, createTaskId } from '@/lib/tasks'
 import {
   importTableCsv, onCsvImportProgress, pickCsvFile, previewCsvFile, releaseCsvFile,
-  type CsvConflictMode, type CsvImportProgress,
+  type CsvConflictMode, type CsvImportProgress, type ImportFormat,
 } from './csv'
 import type { DbTableColumnMeta } from './db'
 
@@ -22,6 +22,8 @@ const { push } = useToast()
 const fileToken = ref('')
 const fileName = ref('')
 const rows = ref<string[][]>([])
+const format = ref<ImportFormat>('csv')
+const formatLabel = computed(() => ({ csv: 'CSV', xlsx: 'Excel', json: 'JSON' })[format.value])
 const delimiter = ref(',')
 const header = ref(true)
 const nullAsEmpty = ref(true)
@@ -86,6 +88,7 @@ function reset() {
   fileToken.value = ''
   fileName.value = ''
   rows.value = []
+  format.value = 'csv'
   delimiter.value = ','
   header.value = true
   nullAsEmpty.value = true
@@ -117,28 +120,43 @@ async function loadPreview() {
   const token = ++previewToken
   loading.value = true
   error.value = ''
-  const result = await previewCsvFile(fileToken.value, delimiter.value)
+  const result = await previewCsvFile(fileToken.value, delimiter.value, format.value)
   if (token !== previewToken || !props.open) return
   loading.value = false
   if (!result.ok) {
     rows.value = []
     mapping.value = []
-    error.value = result.error || '读取 CSV 失败'
+    error.value = result.error || '读取文件失败'
     return
   }
   rows.value = result.rows ?? []
   if (!rows.value.length) {
-    error.value = 'CSV 没有数据行'
+    error.value = '文件没有数据行'
     mapping.value = []
     return
   }
+  // JSON 对象数组的第一行是自动生成的字段名，必须按表头处理
+  if (result.headerLocked) header.value = true
   rebuildMapping()
 }
 
+/** 切换文件格式后旧令牌与预览都不再有效，需要重新选择文件 */
+function changeFormat(next: ImportFormat) {
+  if (next === format.value) return
+  format.value = next
+  if (fileToken.value) void releaseCsvFile(fileToken.value)
+  fileToken.value = ''
+  fileName.value = ''
+  rows.value = []
+  mapping.value = []
+  error.value = ''
+  header.value = true
+}
+
 async function chooseFile() {
-  const picked = await pickCsvFile()
+  const picked = await pickCsvFile(format.value)
   if (!picked.ok) {
-    if (!picked.canceled) error.value = picked.error || '选择 CSV 文件失败'
+    if (!picked.canceled) error.value = picked.error || '选择文件失败'
     return
   }
   if (fileToken.value) void releaseCsvFile(fileToken.value)
@@ -178,7 +196,7 @@ async function cancelImport() {
 
 async function submit() {
   if (!canImport.value) {
-    if (duplicateTargets.value.size) error.value = '同一个目标字段不能被多个 CSV 列映射'
+    if (duplicateTargets.value.size) error.value = '同一个目标字段不能被多个文件列映射'
     else if (!selectedCount.value) error.value = '至少映射一个目标字段'
     return
   }
@@ -198,17 +216,18 @@ async function submit() {
       header: header.value,
       delimiter: delimiter.value,
       nullAsEmpty: nullAsEmpty.value,
+      format: format.value,
       batchSize: 500,
       conflictMode: conflictMode.value,
     })
     if (!result.ok) {
-      error.value = result.error || 'CSV 导入失败'
+      error.value = result.error || '数据导入失败'
       push(error.value, result.canceled ? 'warning' : 'error')
       return
     }
     const inserted = result.inserted ?? 0
     const suffix = conflictMode.value === 'upsert'
-      ? '（冲突行已按 CSV 值更新）'
+      ? '（冲突行已按文件值更新）'
       : conflictMode.value === 'ignore'
         ? '（重复行已跳过）'
         : ''
@@ -243,11 +262,11 @@ watch(() => props.open, value => {
   <Teleport to="body">
     <Transition name="fade">
       <div v-if="open" class="dlg-scrim" @mousedown.self="!importing && emit('close')">
-        <div class="info-dlg is-import-csv" role="dialog" aria-modal="true" aria-label="导入 CSV">
+        <div class="info-dlg is-import-csv" role="dialog" aria-modal="true" aria-label="导入数据">
           <header class="dlg-header">
             <div class="dlg-heading">
-              <span class="dlg-title">导入 CSV</span>
-              <span class="dlg-subtitle">{{ database }}.{{ table }} · 逐批写入，单事务提交</span>
+              <span class="dlg-title">导入数据</span>
+              <span class="dlg-subtitle">{{ database }}.{{ table }} · 支持 CSV / Excel / JSON · 逐批写入，单事务提交</span>
             </div>
           </header>
 
@@ -255,14 +274,28 @@ watch(() => props.open, value => {
 
           <div class="dlg-body">
             <div class="csv-import-file">
-              <button class="tool-btn" type="button" :disabled="loading || importing" @click="chooseFile">选择 CSV 文件</button>
+              <label class="csv-import-option">
+                <span>格式</span>
+                <select
+                  class="designer-select"
+                  :value="format"
+                  :disabled="loading || importing"
+                  aria-label="导入文件格式"
+                  @change="changeFormat(($event.target as HTMLSelectElement).value as ImportFormat)"
+                >
+                  <option value="csv">CSV / TSV</option>
+                  <option value="xlsx">Excel（.xlsx）</option>
+                  <option value="json">JSON</option>
+                </select>
+              </label>
+              <button class="tool-btn" type="button" :disabled="loading || importing" @click="chooseFile">选择 {{ formatLabel }} 文件</button>
               <span v-if="fileName" class="csv-import-file-name" :title="fileName">{{ fileName }}</span>
-              <span v-else class="set-hint">支持 UTF-8 编码的 CSV、TSV 文本</span>
+              <span v-else class="set-hint">CSV 读取 UTF-8 文本；Excel 读取第一个工作表；JSON 支持对象数组</span>
               <span v-if="loading" class="set-hint">正在读取预览…</span>
             </div>
 
             <div class="csv-import-options">
-              <label class="csv-import-option">
+              <label v-if="format === 'csv'" class="csv-import-option">
                 <span>分隔符</span>
                 <select v-model="delimiter" class="designer-select" :disabled="loading || importing" @change="onDelimiterChange">
                   <option value=",">逗号 ,</option>
@@ -271,7 +304,7 @@ watch(() => props.open, value => {
                   <option value="|">竖线 |</option>
                 </select>
               </label>
-              <label class="designer-check">
+              <label v-if="format !== 'json'" class="designer-check">
                 <input v-model="header" type="checkbox" :disabled="loading || importing" @change="onHeaderChange" />
                 <span>首行是列名</span>
               </label>
@@ -290,7 +323,7 @@ watch(() => props.open, value => {
             </div>
 
             <p v-if="error" class="dlg-warning">{{ error }}</p>
-            <p v-else-if="rows.length && !hasDataRows" class="set-hint">CSV 只有表头，没有可导入的数据行。</p>
+            <p v-else-if="rows.length && !hasDataRows" class="set-hint">文件只有表头，没有可导入的数据行。</p>
 
             <div v-if="importing" class="task-progress" role="status" aria-live="polite">
               <div class="task-progress-head">
@@ -351,7 +384,13 @@ watch(() => props.open, value => {
           <div class="dlg-divider" />
 
           <footer class="dlg-footer">
-            <span class="dlg-footer-hint">导入前请确认文件编码为 UTF-8，避免中文乱码</span>
+            <span class="dlg-footer-hint">
+              {{ format === 'csv'
+                ? '导入前请确认文件编码为 UTF-8，避免中文乱码'
+                : format === 'xlsx'
+                  ? 'Excel 只读取第一个工作表，建议首行是列名'
+                  : 'JSON 字段名会自动映射到同名列，可在上方字段映射中调整' }}
+            </span>
             <div class="dlg-footer-actions">
               <button v-if="importing" class="dlg-btn" type="button" :disabled="cancelling" @click="cancelImport">
                 {{ cancelling ? '取消中…' : '取消导入' }}

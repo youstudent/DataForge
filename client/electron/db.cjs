@@ -3,6 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const mysql = require('mysql2/promise')
 const csv = require('./csv.cjs')
+const importSource = require('./import-source.cjs')
 const hostKeys = require('./ssh-host-key.cjs')
 const pathGrants = require('./path-grants.cjs')
 
@@ -2163,7 +2164,7 @@ async function tableImport(payload, op = {}) {
     const meta = await cachedTableMeta(entry, database, table)
     if (meta.type !== 'table') throw new Error('视图不支持导入数据')
     if (String(meta.engine || '').toLowerCase() !== 'innodb') {
-      throw new Error('CSV 导入需要 InnoDB 引擎，以保证失败时整体回滚')
+      throw new Error('数据导入需要 InnoDB 引擎，以保证失败时整体回滚')
     }
     const allowed = new Map(meta.columns
       .filter(column => !/(VIRTUAL|STORED) GENERATED/i.test(String(column.extra || '')))
@@ -2184,6 +2185,7 @@ async function tableImport(payload, op = {}) {
 
     const filePath = csv.resolveFile(options.filePath)
     const delimiter = csv.normalizeDelimiter(options.delimiter)
+    const format = importSource.normalizeFormat(options.format)
     const hasHeader = Boolean(options.header)
     const nullAsEmpty = options.nullAsEmpty !== false
     const requestedBatch = Math.min(Math.max(Number(options.batchSize) || 400, 1), 1000)
@@ -2238,7 +2240,7 @@ async function tableImport(payload, op = {}) {
       task.report({ phase: 'writing', rows: readRows, inserted, mode: conflictMode })
     }
 
-    for await (const row of csv.readRows(filePath, delimiter)) {
+    for await (const row of importSource.readImportRows(filePath, { format, delimiter })) {
       if (!headerSkipped) {
         headerSkipped = true
         continue
@@ -2257,7 +2259,7 @@ async function tableImport(payload, op = {}) {
       if (batch.length >= batchSize) await flush()
     }
     await flush()
-    if (!inserted) throw new Error('CSV 没有可导入的数据行')
+    if (!inserted) throw new Error('文件中没有可导入的数据行')
     task.check('导入已取消')
     task.report({ phase: 'committing', rows: readRows, inserted })
     await session.connection.commit()

@@ -67,7 +67,7 @@ contextBridge.exposeInMainWorld('desktop', {
     },
   },
   csv: {
-    pick: () => ipcRenderer.invoke('csv:pick'),
+    pick: payload => ipcRenderer.invoke('csv:pick', payload),
     preview: payload => ipcRenderer.invoke('csv:preview', payload),
     release: token => ipcRenderer.invoke('csv:release', token),
     importTable: payload => ipcRenderer.invoke('db:table-import', payload),

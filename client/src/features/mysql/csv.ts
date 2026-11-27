@@ -1,3 +1,6 @@
+/** 支持的导入文件格式：CSV 流式读取，Excel / JSON 由主进程解析成同样的行数组 */
+export type ImportFormat = 'csv' | 'xlsx' | 'json'
+
 export interface CsvPickResult {
   ok: boolean
   /** 主进程发放的文件访问令牌，渲染层不再接触真实路径 */
@@ -11,6 +14,8 @@ export interface CsvPreviewResult {
   ok: boolean
   rows?: string[][]
   delimiter?: string
+  /** JSON 对象数组自带字段行，首行必须当表头 */
+  headerLocked?: boolean
   error?: string
 }
 
@@ -28,6 +33,8 @@ export interface CsvImportPayload {
   header: boolean
   delimiter: string
   nullAsEmpty: boolean
+  /** 文件格式，缺省按 CSV 处理 */
+  format?: ImportFormat
   batchSize?: number
   /** 冲突处理：insert 出错终止（默认）/ ignore 跳过重复 / upsert 覆盖更新 */
   conflictMode?: CsvConflictMode
@@ -51,8 +58,8 @@ export interface CsvImportResult {
 }
 
 interface DesktopCsvBridge {
-  pick: () => Promise<CsvPickResult>
-  preview: (payload: { token: string; delimiter: string }) => Promise<CsvPreviewResult>
+  pick: (payload?: { format: ImportFormat }) => Promise<CsvPickResult>
+  preview: (payload: { token: string; delimiter: string; format: ImportFormat }) => Promise<CsvPreviewResult>
   release: (token: string) => Promise<{ ok: boolean }>
   importTable: (payload: CsvImportPayload) => Promise<CsvImportResult>
   onImportProgress?: (callback: (payload: CsvImportProgress) => void) => () => void
@@ -60,22 +67,22 @@ interface DesktopCsvBridge {
 
 const bridge = (window as unknown as { desktop?: { csv?: DesktopCsvBridge } }).desktop?.csv
 
-export async function pickCsvFile(): Promise<CsvPickResult> {
+export async function pickCsvFile(format: ImportFormat = 'csv'): Promise<CsvPickResult> {
   if (!bridge) return { ok: false, error: '当前环境不支持选择文件' }
   try {
-    return await bridge.pick()
+    return await bridge.pick({ format })
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : '选择 CSV 文件失败' }
+    return { ok: false, error: error instanceof Error ? error.message : '选择文件失败' }
   }
 }
 
-export async function previewCsvFile(token: string, delimiter = ','): Promise<CsvPreviewResult> {
-  if (!bridge) return { ok: false, error: '当前环境不支持读取 CSV' }
-  if (!token) return { ok: false, error: '请先选择 CSV 文件' }
+export async function previewCsvFile(token: string, delimiter = ',', format: ImportFormat = 'csv'): Promise<CsvPreviewResult> {
+  if (!bridge) return { ok: false, error: '当前环境不支持读取文件' }
+  if (!token) return { ok: false, error: '请先选择要导入的文件' }
   try {
-    return await bridge.preview({ token, delimiter })
+    return await bridge.preview({ token, delimiter, format })
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : '读取 CSV 失败' }
+    return { ok: false, error: error instanceof Error ? error.message : '读取文件失败' }
   }
 }
 
@@ -89,14 +96,14 @@ export async function releaseCsvFile(token: string): Promise<void> {
 }
 
 export async function importTableCsv(payload: CsvImportPayload): Promise<CsvImportResult> {
-  if (!bridge) return { ok: false, error: '当前环境不支持 CSV 导入' }
+  if (!bridge) return { ok: false, error: '当前环境不支持数据导入' }
   try {
     return await bridge.importTable({
       ...payload,
       mapping: payload.mapping.map(value => (value ? String(value) : null)),
     })
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'CSV 导入失败' }
+    return { ok: false, error: error instanceof Error ? error.message : '导入失败' }
   }
 }
 

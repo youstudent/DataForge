@@ -337,11 +337,11 @@ function openImport() {
   if (!current?.meta || current.meta.type !== 'table') return
   if (current.committing || current.commitUnknown || current.loading || !connectionReady.value) return
   if (String(current.meta.engine || '').toLowerCase() !== 'innodb') {
-    push('CSV 导入仅支持 InnoDB 引擎，以保证失败时整体回滚', 'warning')
+    push('数据导入仅支持 InnoDB 引擎，以保证失败时整体回滚', 'warning')
     return
   }
   if (draftCount.value) {
-    push('请先提交或放弃未提交修改，再导入 CSV', 'warning')
+    push('请先提交或放弃未提交修改，再导入数据', 'warning')
     return
   }
   if (exporting.value) return
@@ -605,7 +605,7 @@ watch(() => tab.value?.view, view => {
         v-if="!isSqlite"
         class="tool-btn"
         type="button"
-        :title="tab.meta?.type === 'table' && String(tab.meta.engine || '').toLowerCase() !== 'innodb' ? 'CSV 导入仅支持 InnoDB 引擎' : '从 CSV 文件导入数据'"
+        :title="tab.meta?.type === 'table' && String(tab.meta.engine || '').toLowerCase() !== 'innodb' ? '数据导入仅支持 InnoDB 引擎' : '从 CSV / Excel / JSON 文件导入数据'"
         :disabled="!tab.meta || tab.meta.type !== 'table' || tab.loading || tab.committing || tab.commitUnknown || draftCount > 0 || !connectionReady || exporting || String(tab.meta.engine || '').toLowerCase() !== 'innodb'"
         @click="openImport"
       >

@@ -13,6 +13,7 @@ const db = require('./db.cjs')
 const redis = require('./redis.cjs')
 const sqlite = require('./sqlite.cjs')
 const csv = require('./csv.cjs')
+const importSource = require('./import-source.cjs')
 const uploadGrants = require('./upload-grants.cjs')
 const pathGrants = require('./path-grants.cjs')
 const exporter = require('./export.cjs')
@@ -616,29 +617,44 @@ handle('db:table-import', (event, payload) => {
 /** 取消长任务：CSV 导入、字符集转换、表结构变更 */
 handle('task:cancel', (_event, taskId) => cancelTask(taskId))
 
-handle('csv:pick', async () => {
+handle('csv:pick', async (_event, payload = {}) => {
+  const format = importSource.normalizeFormat(payload && payload.format)
+  const filters = format === 'xlsx'
+    ? [{ name: 'Excel 工作簿', extensions: ['xlsx'] }]
+    : format === 'json'
+      ? [{ name: 'JSON', extensions: ['json'] }]
+      : [{ name: 'CSV / TSV', extensions: ['csv', 'tsv', 'txt'] }, { name: '所有文件', extensions: ['*'] }]
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: '选择 CSV 文件',
+    title: `选择${format === 'xlsx' ? ' Excel' : format === 'json' ? ' JSON' : ' CSV'} 文件`,
     properties: ['openFile'],
-    filters: [
-      { name: 'CSV / TSV', extensions: ['csv', 'tsv', 'txt'] },
-      { name: '所有文件', extensions: ['*'] },
-    ],
+    filters,
   })
   if (result.canceled || !result.filePaths[0]) return { ok: false, canceled: true }
   try {
     const token = csv.grantFile(result.filePaths[0])
-    return { ok: true, token, fileName: path.basename(result.filePaths[0]) }
+    return { ok: true, token, fileName: path.basename(result.filePaths[0]), format }
   } catch (error) {
     return { ok: false, error: error.message }
   }
 })
 
 // 只接受文件选择器发放的令牌，渲染层无法用任意路径读取本地文件
-handle('csv:preview', (_event, payload) => csv.previewByToken(payload && payload.token, {
-  delimiter: payload && payload.delimiter,
-  limit: 30,
-}))
+handle('csv:preview', (_event, payload = {}) => {
+  const format = importSource.normalizeFormat(payload && payload.format)
+  if (format === 'csv') {
+    return csv.previewByToken(payload && payload.token, {
+      delimiter: payload && payload.delimiter,
+      limit: 30,
+    })
+  }
+  let filePath = ''
+  try {
+    filePath = csv.resolveGrant(payload && payload.token)
+  } catch (error) {
+    return { ok: false, error: error.message }
+  }
+  return importSource.preview(filePath, { format })
+})
 
 handle('csv:release', (_event, token) => csv.releaseGrant(token))
 
