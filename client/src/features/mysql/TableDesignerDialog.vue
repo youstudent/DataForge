@@ -149,6 +149,47 @@ let sequence = 0
 
 const previewHint = computed(() => props.isNew ? '将生成 CREATE TABLE' : '将生成 ALTER TABLE')
 
+/**
+ * 表单快照：只收集会影响 DDL 的字段，忽略临时 key、引用表缓存等界面状态。
+ * 用于判断「编辑已有表但什么都没改」，此时不允许生成 DDL。
+ */
+function formSnapshot() {
+  const columnNameOf = (key: string) => designColumns.value.find(item => item.key === key)?.name || ''
+  return JSON.stringify({
+    table: tableName.value.trim(),
+    comment: comment.value,
+    charset: tableCharset.value,
+    collation: tableCollation.value,
+    engine: tableEngine.value,
+    rowFormat: tableRowFormat.value,
+    columns: designColumns.value.map(column => [
+      column.originalName, column.name, column.dataType, column.length, column.values,
+      column.unsigned, column.nullable, column.defaultMode, column.defaultValue,
+      column.autoIncrement, column.onUpdate, column.comment,
+      column.characterSet, column.collation,
+      column.generated, column.generatedKind, column.generationExpression,
+    ]),
+    primaryKey: primaryKey.value.map(columnNameOf),
+    indexes: designIndexes.value.map(index => [
+      index.originalName, index.name, index.unique, index.kind, index.using,
+      index.columns.map(columnNameOf),
+      index.columns.map(key => String(index.prefixes[key] ?? '')),
+    ]),
+    checks: designChecks.value.map(check => [check.originalName, check.name, check.expression, check.enforced]),
+    foreignKeys: designForeignKeys.value.map(foreign => [
+      foreign.originalName, foreign.name,
+      foreign.pairs.map(pair => columnNameOf(pair.key)),
+      foreign.refDatabase, foreign.refTable,
+      foreign.pairs.map(pair => pair.ref),
+      foreign.onUpdate, foreign.onDelete,
+    ]),
+  })
+}
+
+const baselineSnapshot = ref('')
+/** 新建表始终可提交；编辑已有表需要先产生实际修改 */
+const dirty = computed(() => props.isNew || (baselineSnapshot.value !== '' && formSnapshot() !== baselineSnapshot.value))
+
 const CHARSET_ORDER = ['utf8mb4', 'utf8mb3', 'utf8', 'latin1', 'gbk', 'gb18030', 'big5', 'ascii', 'binary']
 
 const tableCharsetOptions = computed(() => {
@@ -572,6 +613,7 @@ async function initialize() {
   loadedColumnNames.value = []
   loadedIndexNames.value = []
   loadedStructure.value = null
+  baselineSnapshot.value = ''
 
   try {
     if (props.isNew) {
@@ -596,6 +638,8 @@ async function initialize() {
     }
     loadedStructure.value = result.structure
     initializeFromStructure(result.structure)
+    // 结构回填完成后记录基线，之后任何改动都能与它对比
+    baselineSnapshot.value = formSnapshot()
   } finally {
     loading.value = false
   }
@@ -936,6 +980,10 @@ async function cancelDesign() {
 
 async function submit() {
   if (loading.value || busy.value || loadFailed.value) return
+  if (!props.isNew && !dirty.value) {
+    push('没有任何修改，无需生成 DDL', 'warning')
+    return
+  }
   const payload = buildPayload()
   if (!payload) return
   busy.value = true
@@ -1018,11 +1066,11 @@ function close() {
   <Teleport to="body">
     <Transition name="fade">
       <div v-if="open" class="designer-scrim" @mousedown.self="close">
-        <div class="designer-dialog" role="dialog" aria-modal="true" :aria-label="isNew ? '新建表' : '设计表'">
+        <div class="designer-dialog" role="dialog" aria-modal="true" :aria-label="isNew ? '新建表' : '编辑表结构'">
           <header class="designer-head">
             <div class="designer-heading">
-              <span class="designer-title">{{ isNew ? '新建表' : '设计表' }}</span>
-              <span class="designer-subtitle">{{ database }} · {{ previewHint }} · 可设置表默认字符集和排序规则</span>
+              <span class="designer-title">{{ isNew ? '新建表' : '编辑表结构' }}</span>
+              <span class="designer-subtitle">{{ database }}{{ isNew ? '' : '.' + (tableName || table) }} · {{ previewHint }} · 可设置表默认字符集和排序规则</span>
             </div>
             <button class="designer-close" type="button" title="关闭" aria-label="关闭" :disabled="busy" @click="close">
               <X :size="13" :stroke-width="1.9" />
@@ -1533,13 +1581,21 @@ function close() {
           </div>
 
           <footer class="designer-foot">
-            <span class="designer-hint">DDL 不支持事务回滚；执行前会展示生成的 SQL。</span>
+            <span class="designer-hint">
+              {{ !isNew && !loading && !dirty ? '没有任何修改，预览与执行已禁用。' : 'DDL 不支持事务回滚；执行前会展示生成的 SQL。' }}
+            </span>
             <div class="designer-actions">
               <button v-if="busy && taskId" class="dlg-btn" type="button" :disabled="cancelling" @click="cancelDesign">
                 {{ cancelling ? '取消中…' : '中断执行' }}
               </button>
               <button v-else class="dlg-btn" type="button" :disabled="busy" @click="close">取消</button>
-              <button class="dlg-btn is-primary" type="button" :disabled="loading || busy || loadFailed" @click="submit">
+              <button
+                class="dlg-btn is-primary"
+                type="button"
+                :disabled="loading || busy || loadFailed || (!isNew && !dirty)"
+                :title="!isNew && !dirty ? '没有任何修改，无需生成 DDL' : ''"
+                @click="submit"
+              >
                 {{ busy ? '处理中…' : (isNew ? '预览并创建' : '预览并执行') }}
               </button>
             </div>
