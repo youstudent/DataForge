@@ -767,6 +767,7 @@ function fetchTableMeta(entry, database, table) {
     table,
     type,
     engine: 'sqlite',
+    transactional: true,
     estimatedRows,
     columns,
     primaryKey,

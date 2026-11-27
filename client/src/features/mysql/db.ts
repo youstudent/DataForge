@@ -268,6 +268,8 @@ export interface DbTableMeta {
   table: string
   type: 'table' | 'view'
   engine: string
+  /** 引擎是否支持事务：MyISAM 等非事务引擎提交时逐条生效，失败无法回滚 */
+  transactional: boolean
   estimatedRows: number
   columns: DbTableColumnMeta[]
   primaryKey: string[]

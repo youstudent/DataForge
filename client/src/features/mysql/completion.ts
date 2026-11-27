@@ -6,6 +6,7 @@
  */
 import { snippetCompletion } from '@codemirror/autocomplete'
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
+import { splitSqlStatements } from './sql'
 
 export interface CompletionTable {
   database: string
@@ -195,6 +196,21 @@ function clauseKind(before: string): ClauseKind {
   return 'any'
 }
 
+/**
+ * 只取光标所在语句的文本。
+ * 多语句脚本里，上一句的 FROM / TABLE 等词不应决定下一句该补什么，
+ * 否则新语句里输入前缀只会剩表名，关键字与模板都被吞掉。
+ */
+function statementBefore(before: string): string {
+  const split = splitSqlStatements(before)
+  if (split.error) return before
+  const direct = split.statements.find(item => before.length >= item.start && before.length <= item.end)
+  if (direct) return before.slice(direct.start)
+  // 光标落在最后一条语句之外（分号后另起的新语句还没记账）时，只看这段新文本
+  const last = split.statements[split.statements.length - 1]
+  return last ? before.slice(last.end) : before
+}
+
 export function createSchemaCompletion(options: SchemaCompletionOptions) {
   const columnCache = new Map<string, Promise<string[]>>()
 
@@ -309,7 +325,8 @@ export function createSchemaCompletion(options: SchemaCompletionOptions) {
       boost: -1,
     }))
 
-    const kind = clauseKind(context.state.sliceDoc(0, word.from))
+    const statementText = statementBefore(context.state.sliceDoc(0, word.from))
+    const kind = clauseKind(statementText)
 
     // FROM / JOIN / INTO 之后只给表与库，避免一屏关键字干扰
     if (kind === 'table') {
@@ -322,7 +339,7 @@ export function createSchemaCompletion(options: SchemaCompletionOptions) {
 
     // SELECT / WHERE / ON / GROUP BY 等子句里优先给语句涉及的表字段
     if (kind === 'column') {
-      const columnOptions = await columnOptionsOfStatement(context.state.doc.toString())
+      const columnOptions = await columnOptionsOfStatement(statementText)
       if (columnOptions.length) {
         return {
           from: word.from,

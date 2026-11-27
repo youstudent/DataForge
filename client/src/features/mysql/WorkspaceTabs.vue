@@ -120,10 +120,10 @@ const moreItems: MenuItem[] = [
         :aria-pressed="workspace.aiOpen"
         @click="workspace.aiOpen = !workspace.aiOpen"
       >
-        <Sparkles :size="13" :stroke-width="1.6" />
+        <Sparkles :size="16" :stroke-width="1.6" />
       </button>
       <PopoverMenu :items="moreItems" trigger-class="icon-btn-24" title="更多操作" aria-label="更多操作">
-        <Ellipsis :size="13" :stroke-width="1.8" />
+        <Ellipsis :size="16" :stroke-width="1.8" />
       </PopoverMenu>
     </div>
   </div>

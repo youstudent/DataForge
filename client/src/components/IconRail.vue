@@ -67,7 +67,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onPointerDown))
         :aria-pressed="activeView === item.id"
         @click="go(item.id)"
       >
-        <component :is="item.icon" :size="16" :stroke-width="item.id === 'database' ? 1.7 : 1.6" />
+        <component :is="item.icon" :size="20" :stroke-width="item.id === 'database' ? 1.7 : 1.6" />
       </button>
 
       <button
@@ -79,7 +79,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onPointerDown))
         :aria-pressed="activeView === 'test'"
         @click="go('test')"
       >
-        <FlaskConical :size="16" :stroke-width="1.6" />
+        <FlaskConical :size="20" :stroke-width="1.6" />
       </button>
 
       <button
@@ -91,7 +91,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onPointerDown))
         :aria-expanded="historyOpen"
         @click="toggleHistory"
       >
-        <Clock :size="16" :stroke-width="1.6" />
+        <Clock :size="20" :stroke-width="1.6" />
       </button>
     </div>
 
@@ -105,7 +105,7 @@ onBeforeUnmount(() => document.removeEventListener('mousedown', onPointerDown))
         :aria-pressed="activeView === 'settings'"
         @click="emit('navigate', 'settings')"
       >
-        <Settings :size="16" :stroke-width="1.6" />
+        <Settings :size="20" :stroke-width="1.6" />
       </button>
     </div>
 

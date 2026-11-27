@@ -53,7 +53,7 @@ const connectionMenu = computed<MenuItem[]>(() => [
 <template>
   <header class="titlebar" :class="{ 'is-page': pageLabel }">
     <button v-if="pageLabel" class="page-back" type="button" title="返回工作区" @click="emit('back')">
-      <ChevronLeft :size="15" :stroke-width="1.8" />
+      <ChevronLeft :size="18" :stroke-width="1.8" />
       <span class="page-label">{{ pageLabel }}</span>
     </button>
 
@@ -66,7 +66,7 @@ const connectionMenu = computed<MenuItem[]>(() => [
 
     <div v-if="!pageLabel" class="titlebar-actions">
       <button class="command-hint" type="button" title="全局搜索（{{ shortcut('⌘K') }}）" @click="emit('search')">
-        <Search :size="12" :stroke-width="1.8" />
+        <Search :size="14" :stroke-width="1.8" />
         <span class="command-hint-text">搜索表、字段</span>
         <kbd class="kbd">{{ shortcut('⌘K') }}</kbd>
       </button>

@@ -367,13 +367,16 @@ async function fetchTableMeta(connection, database, table) {
 
   const type = String(tableRows[0].type || '').toUpperCase() === 'VIEW' ? 'view' : 'table'
   const engine = tableRows[0].engine || ''
+  const normalizedEngine = String(engine).toLowerCase()
+  // MyISAM 没有事务，但支持行级 UPDATE / DELETE，提交时逐条执行、不做回滚
+  const transactional = normalizedEngine === 'innodb'
 
   let editable = false
   let readOnlyReason = ''
   if (type === 'view') {
     readOnlyReason = '视图只读'
-  } else if (String(engine).toLowerCase() !== 'innodb') {
-    readOnlyReason = `${engine || '未知'} 存储引擎无法保证事务回滚`
+  } else if (!transactional && normalizedEngine !== 'myisam') {
+    readOnlyReason = `${engine || '未知'} 存储引擎暂不支持编辑数据`
   } else if (!identifier) {
     readOnlyReason = '没有主键或全非空唯一键，无法安全定位行'
   } else {
@@ -385,6 +388,7 @@ async function fetchTableMeta(connection, database, table) {
     table,
     type,
     engine,
+    transactional,
     estimatedRows: Number(tableRows[0].rowCount) || 0,
     columns,
     primaryKey,
@@ -1989,6 +1993,8 @@ async function tableCommit(payload) {
     if (!meta.identifier || !meta.identifier.columns.length) {
       return { ok: false, error: '没有可靠的行标识，无法提交' }
     }
+    // MyISAM 等非事务引擎：逐条语句自动提交，失败时已执行的修改无法回滚
+    const transactional = meta.transactional !== false
 
     const columnMap = new Map(meta.columns.map(column => [column.name, column]))
     const allowed = new Set(columnMap.keys())
@@ -2018,14 +2024,14 @@ async function tableCommit(payload) {
 
     const lockRow = async (values, rowKey) => {
       const [rows] = await session.connection.query(
-        `SELECT * FROM ${from} WHERE ${whereSql} FOR UPDATE`,
+        `SELECT * FROM ${from} WHERE ${whereSql}${transactional ? ' FOR UPDATE' : ''}`,
         values,
       )
       if (rows.length !== 1) throw new TableCommitConflict([{ rowKey, columns: [] }])
       return rows[0]
     }
 
-    await session.connection.beginTransaction()
+    if (transactional) await session.connection.beginTransaction()
     try {
       // 先删除，再更新，最后新增，避免唯一键被同批次占用
       for (const item of deletes) {
@@ -2108,11 +2114,28 @@ async function tableCommit(payload) {
         results.inserted += 1
       }
 
-      commitStarted = true
-      await session.connection.commit()
+      if (transactional) {
+        commitStarted = true
+        await session.connection.commit()
+      }
       return { ok: true, ...results, elapsed: `${Date.now() - started} ms` }
     } catch (error) {
-      try { await session.connection.rollback() } catch { /* ignore */ }
+      if (transactional) {
+        try { await session.connection.rollback() } catch { /* ignore */ }
+      }
+
+      const applied = results.updated + results.deleted + results.inserted
+      if (!transactional && applied > 0) {
+        const reason = error instanceof TableCommitConflict || error.code === 'CONFLICT'
+          ? '记录已被其他会话修改或删除'
+          : errorMessage(error)
+        return {
+          ok: false,
+          code: 'PARTIAL',
+          error: `${reason}；${meta.engine || '当前'} 存储引擎不支持事务，已执行的 ${applied} 行修改无法回滚，请刷新核对数据`,
+          elapsed: `${Date.now() - started} ms`,
+        }
+      }
 
       if (error instanceof TableCommitConflict || error.code === 'CONFLICT') {
         return {

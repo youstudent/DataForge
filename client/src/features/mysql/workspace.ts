@@ -1082,7 +1082,10 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       .map(column => `${quote(column)} <=> ${literal(original[column])}`)
       .join(' AND ')
 
-    const lines: string[] = ['-- 预览 SQL（实际执行使用参数绑定与行锁校验）', 'START TRANSACTION;', '']
+    const lines: string[] = ['-- 预览 SQL（实际执行使用参数绑定与行锁校验）']
+    const transactional = tab.meta.transactional !== false
+    if (transactional) lines.push('START TRANSACTION;')
+    lines.push('')
 
     if (deletes.length) {
       lines.push(`-- 删除 ${deletes.length} 行`)
@@ -1118,8 +1121,12 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       lines.push('')
     }
 
-    lines.push('COMMIT;', '')
-    lines.push('-- 提交前会按主键/唯一键 SELECT ... FOR UPDATE 并核对原始值，任一失败将 ROLLBACK')
+    if (transactional) {
+      lines.push('COMMIT;', '')
+      lines.push('-- 提交前会按主键/唯一键 SELECT ... FOR UPDATE 并核对原始值，任一失败将 ROLLBACK')
+    } else {
+      lines.push('-- 该表引擎不支持事务：语句逐条提交，任一失败时已执行的修改无法回滚')
+    }
     if (truncatedValue) lines.push('-- 超长字段值已截断用于预览')
 
     let sql = lines.join('\n')
@@ -1170,7 +1177,8 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
       if (!response.ok) {
         const reason = response.error ?? '提交失败'
         tab.error = reason
-        if (response.code === 'COMMIT_UNKNOWN') tab.commitUnknown = true
+        // 结果未知 / 非事务引擎部分生效：先拦住再次提交，等用户刷新核对
+        if (response.code === 'COMMIT_UNKNOWN' || response.code === 'PARTIAL') tab.commitUnknown = true
         if (response.code === 'CONFLICT') {
           tab.conflictRows = (response.conflicts ?? []).map(item => item.rowKey)
           tab.result.messages.unshift({
@@ -2192,14 +2200,23 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     if (!connection || connection.status !== 'connected') return false
     if (tabs.value.some(tab => tab.connectionId === id && tab.kind === 'table' && tab.committing)) return false
     const drafts = tabs.value.filter(tab => tab.connectionId === id && tab.kind === 'table' && tableHasDraft(tab.id)) as TableTab[]
-    if (drafts.length) {
+    const dirtyQueries = tabs.value.filter(
+      tab => tab.connectionId === id && tab.kind === 'query' && tab.dirty && tab.sql.trim(),
+    )
+    if (drafts.length || dirtyQueries.length) {
+      const reasons: string[] = []
+      if (drafts.length) reasons.push(`${drafts.length} 个表标签存在未提交的修改`)
+      if (dirtyQueries.length) reasons.push(`${dirtyQueries.length} 个查询标签有未保存的 SQL`)
+      const detail = [
+        ...drafts.map(tab => `${tab.database ? tab.database + '.' : ''}${tab.table} · ${tableDraftSummary(tab.id).total} 处`),
+        ...dirtyQueries.map(tab => tab.title),
+      ].join('\n')
       const ok = await confirmDialog({
         title: '断开连接前确认',
-        description: `「${connection.name}」有 ${drafts.length} 个表标签存在未提交的修改。断开后修改会保留在标签中，重新连接后才能提交。`,
-        detail: drafts
-          .map(tab => `${tab.database ? tab.database + '.' : ''}${tab.table} · ${tableDraftSummary(tab.id).total} 处`)
-          .join('\n'),
-        confirmLabel: '断开连接',
+        description: `「${connection.name}」${reasons.join('，')}。断开连接会同时关闭该连接下的所有标签，这些内容将丢失。`,
+        detail,
+        confirmLabel: '断开并关闭',
+        tone: 'danger',
       })
       if (!ok) return false
     }
@@ -2218,16 +2235,9 @@ export const useWorkspace = defineStore('dataforge-workspace', () => {
     connection.databases = []
     connection.objectsByDatabase = {}
     connection.transaction = false
-    for (const tab of tabs.value) {
-      if (tab.connectionId !== id) continue
-      tab.result.running = false
-      tab.result.streaming = false
-      tab.result.messages.unshift({
-        time: now(),
-        level: 'warn',
-        text: '连接已断开，编辑内容已保留，重连后可继续执行',
-      })
-    }
+    // 对象标签（表/视图）与查询标签都依附于该连接，手动关闭连接后一并关闭
+    const boundTabs = tabs.value.filter(tab => tab.connectionId === id)
+    for (const tab of boundTabs) closeTab(tab.id)
     return true
   }
 

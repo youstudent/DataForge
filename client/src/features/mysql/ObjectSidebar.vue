@@ -747,6 +747,12 @@ async function openDefinition(database: DatabaseView, group: GroupView, item: Tr
   push('已在新查询标签打开定义', 'success')
 }
 
+function openTableQuery(database: DatabaseView, item: TreeItem) {
+  workspace.addQuery(database.connectionId, database.name)
+  workspace.updateSql(`SELECT *\nFROM ${quoteIdentifier(database.name)}.${quoteIdentifier(item.name)}\nLIMIT 100;`)
+  push(`已新建查询 · ${item.name}`, 'success')
+}
+
 function menuItemsFor(database: DatabaseView, group: GroupView, item: TreeItem): ContextItem[] {
   const items: ContextItem[] = []
 
@@ -772,6 +778,12 @@ function menuItemsFor(database: DatabaseView, group: GroupView, item: TreeItem):
   }
 
   if (group.id === 'tables') {
+    items.push({
+      key: 'query-table',
+      label: '新建查询',
+      icon: FilePlus2,
+      action: () => openTableQuery(database, item),
+    })
     items.push({
       key: 'structure',
       label: '编辑表结构',
@@ -1114,6 +1126,27 @@ watch(() => workspace.activeConnectionId, id => {
   }
 })
 
+/** 收起某个连接下的对象树：连接关闭后不留“已断开但仍展开”的空壳 */
+function collapseConnection(connectionId: string) {
+  const prefix = connectionId + '::'
+  expanded.value = expanded.value.filter(item => item !== connectionId)
+  expandedDatabases.value = expandedDatabases.value.filter(item => !item.startsWith(prefix))
+  expandedGroups.value = expandedGroups.value.filter(item => !item.startsWith(prefix))
+  preparedDatabases.value = preparedDatabases.value.filter(item => !item.startsWith(prefix))
+  loadingDatabases.value = loadingDatabases.value.filter(item => !item.startsWith(prefix))
+}
+
+const connectionStatuses = computed(
+  () => new Map(workspace.connections.map(item => [item.id, item.status])),
+)
+
+watch(connectionStatuses, (next, previous) => {
+  if (!previous) return
+  for (const [id, status] of next) {
+    if (status !== 'connected' && previous.get(id) === 'connected') collapseConnection(id)
+  }
+})
+
 function openContext(event: MouseEvent, connection: ConnectionProfile) {
   event.preventDefault()
   objectMenu.value.open = false
@@ -1440,7 +1473,7 @@ function refreshActive() {
       </div>
       <div class="sidebar-actions">
         <button class="mini-btn" type="button" title="新建连接" aria-label="新建连接" @click="emit('create')">
-          <Plus :size="12" :stroke-width="1.8" />
+          <Plus :size="15" :stroke-width="1.8" />
         </button>
         <button
           v-if="workspace.activeConnection?.source !== 'redis'"
@@ -1450,7 +1483,7 @@ function refreshActive() {
           aria-label="新建表"
           @click="openNewTable()"
         >
-          <Table2 :size="12" :stroke-width="1.8" />
+          <Table2 :size="15" :stroke-width="1.8" />
         </button>
         <button
           class="mini-btn"
@@ -1459,14 +1492,14 @@ function refreshActive() {
           aria-label="刷新"
           @click="refreshActive"
         >
-          <RefreshCw :size="12" :stroke-width="1.8" :class="{ 'is-spinning': refreshing }" />
+          <RefreshCw :size="15" :stroke-width="1.8" :class="{ 'is-spinning': refreshing }" />
         </button>
       </div>
     </div>
 
     <div class="sidebar-search">
       <label class="object-search">
-        <svg viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+        <svg viewBox="0 0 12 12" width="14" height="14" fill="none" aria-hidden="true">
           <circle cx="5.25" cy="5.25" r="3.4" stroke="currentColor" stroke-width="1.3" />
           <path d="M8.1 8.1 10.2 10.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
         </svg>
@@ -1484,7 +1517,8 @@ function refreshActive() {
           class="tree-row conn-row"
           :class="{
             'is-connected': entry.connection.status === 'connected',
-            'is-selected': workspace.activeConnection?.id === entry.connection.id,
+            'is-selected': entry.connection.status === 'connected'
+              && workspace.activeConnection?.id === entry.connection.id,
           }"
           type="button"
           :aria-expanded="isExpanded(entry.connection.id)"

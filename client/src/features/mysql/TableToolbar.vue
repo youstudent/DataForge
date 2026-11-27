@@ -211,9 +211,12 @@ async function openCommit() {
   const target = `${current.database ? current.database + '.' : ''}${current.table}`
   const sqlPreview = workspace.previewTableDraftSql(current.id)
   const detail = [commitDetail.value, sqlPreview].filter(Boolean).join('\n')
+  const description = current.meta && current.meta.transactional === false
+    ? `将 ${target} 的未提交修改写入数据库。该表引擎（${current.meta.engine || '非事务引擎'}）不支持事务，语句逐条生效，任一失败时已执行的修改无法回滚。`
+    : `将 ${target} 的未提交修改写入数据库。整批在同一事务中提交，任一失败会全部回滚。`
   const ok = await confirmDialog({
     title: '提交表数据',
-    description: `将 ${target} 的未提交修改写入数据库。整批在同一事务中提交，任一失败会全部回滚。`,
+    description,
     detail,
     confirmLabel: '提交更改',
     tone: 'default',
@@ -231,7 +234,9 @@ async function commitDraft() {
     const result = await workspace.commitTableDraft(current.id)
     push(
       result.reason,
-      result.ok ? 'success' : result.code === 'COMMIT_UNKNOWN' ? 'warning' : 'error',
+      result.ok
+        ? 'success'
+        : result.code === 'COMMIT_UNKNOWN' || result.code === 'PARTIAL' ? 'warning' : 'error',
     )
   } finally {
     commitBusy.value = false
