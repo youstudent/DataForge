@@ -56,6 +56,23 @@ let previewTimer: ReturnType<typeof setTimeout> | null = null
 
 const isNew = computed(() => Boolean(props.isNew))
 
+/** 表单快照：只收集会影响 DDL 的字段，忽略临时 key */
+function formSnapshot() {
+  return JSON.stringify({
+    table: tableName.value.trim(),
+    columns: rows.value.map(row => [
+      row.originalName, row.name.trim(), row.type.trim(),
+      row.notNull, row.primaryKey, row.autoIncrement, row.unique, row.defaultValue,
+    ]),
+  })
+}
+
+const baselineSnapshot = ref('')
+/** 新建表始终可执行；编辑已有表需要先产生实际修改 */
+const dirty = computed(() => (
+  isNew.value || (baselineSnapshot.value !== '' && formSnapshot() !== baselineSnapshot.value)
+))
+
 const canAutoIncrement = computed(() => {
   const pk = rows.value.filter(row => row.primaryKey)
   return pk.length === 1 && /^integer$/i.test(pk[0].type.trim())
@@ -94,6 +111,7 @@ async function load() {
   previewSql.value = ''
   rebuild.value = false
   tableName.value = props.table
+  baselineSnapshot.value = ''
 
   if (isNew.value) {
     rows.value = [
@@ -141,6 +159,8 @@ async function load() {
         : String(column.defaultValue),
     }))
 
+  // 记录基线；编辑模式下未修改前不生成 SQL
+  baselineSnapshot.value = formSnapshot()
   await refreshPreview()
 }
 
@@ -223,6 +243,14 @@ function schedulePreview() {
 }
 
 async function refreshPreview() {
+  // 编辑已有表但没有任何修改：不生成 SQL，也不把「无变化」渲染成一段 DDL
+  if (!isNew.value && !dirty.value) {
+    errorText.value = ''
+    previewSql.value = ''
+    warnings.value = []
+    rebuild.value = false
+    return true
+  }
   const invalid = localError()
   if (invalid) {
     errorText.value = invalid
@@ -252,6 +280,10 @@ async function refreshPreview() {
 }
 
 async function apply() {
+  if (!isNew.value && !dirty.value) {
+    push('没有任何修改，无需执行变更', 'warning')
+    return
+  }
   const valid = await refreshPreview()
   if (!valid) {
     push(errorText.value || '请先修正字段定义', 'error')
@@ -310,12 +342,12 @@ if (open.value) void load()
       class="designer-dialog"
       role="dialog"
       aria-modal="true"
-      :aria-label="isNew ? '新建表' : '设计表'"
+      :aria-label="isNew ? '新建表' : '编辑表结构'"
     >
       <header class="designer-head">
         <div class="designer-heading">
-          <span class="designer-title">{{ isNew ? '新建表' : '设计表' }}</span>
-          <span class="designer-subtitle">{{ database }} · SQLite · {{ isNew ? '创建表与字段' : '修改字段会按需重建表' }}</span>
+          <span class="designer-title">{{ isNew ? '新建表' : '编辑表结构' }}</span>
+          <span class="designer-subtitle">{{ database }}{{ isNew ? '' : '.' + (tableName || table) }} · SQLite · {{ isNew ? '创建表与字段' : '修改字段会按需重建表' }}</span>
         </div>
         <button class="designer-close" type="button" title="关闭" aria-label="关闭" :disabled="busy" @click="close">
           <X :size="13" :stroke-width="1.8" />
@@ -459,7 +491,9 @@ if (open.value) void load()
               <span class="designer-muted">{{ previewing ? '生成中…' : (rebuild ? '将重建表' : '增量修改') }}</span>
             </header>
             <pre v-if="previewSql" class="designer-preview">{{ previewSql }}</pre>
-            <p v-else class="designer-empty is-small">字段或表名修改后会自动生成 SQL</p>
+            <p v-else class="designer-empty is-small">
+              {{ !isNew && !dirty ? '没有任何修改，执行已禁用' : '字段或表名修改后会自动生成 SQL' }}
+            </p>
           </section>
 
           <datalist id="sqlite-column-types">
@@ -469,16 +503,24 @@ if (open.value) void load()
       </div>
 
       <footer class="designer-foot">
-        <span class="designer-hint">{{ isNew ? '创建后会自动加入对象树' : '执行前会重新校验结构与已有数据' }}</span>
+        <span class="designer-hint">
+          {{ !isNew && !loading && !dirty ? '没有任何修改，执行已禁用。' : (isNew ? '创建后会自动加入对象树' : '执行前会重新校验结构与已有数据') }}
+        </span>
         <div class="designer-actions">
           <button class="dlg-btn" type="button" :disabled="busy" @click="close">取消</button>
-          <button class="dlg-btn" type="button" :disabled="busy || loading || loadFailed" @click="refreshPreview">
+          <button
+            class="dlg-btn"
+            type="button"
+            :disabled="busy || loading || loadFailed || (!isNew && !dirty)"
+            @click="refreshPreview"
+          >
             刷新预览
           </button>
           <button
             class="dlg-btn is-primary"
             type="button"
-            :disabled="busy || loading || loadFailed || !previewSql"
+            :disabled="busy || loading || loadFailed || !previewSql || (!isNew && !dirty)"
+            :title="!isNew && !dirty ? '没有任何修改，无需执行变更' : ''"
             @click="apply"
           >{{ busy ? '执行中…' : (isNew ? '创建表' : '执行变更') }}</button>
         </div>
